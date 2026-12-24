@@ -1,0 +1,6 @@
+{
+  "name": "SO‘NGGI LIFT",
+  "description": "Fotorealistik birinchi shaxs 3D horror o‘yini — zanglagan lift, 12+ AI mahluq, random jumpscarelar va 3D spatial audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
