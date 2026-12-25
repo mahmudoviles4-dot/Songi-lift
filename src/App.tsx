@@ -11,7 +11,7 @@ import {
   Play,
   RotateCcw,
   RotateCw,
-  ArrowUp,
+  ArrowDown,
   User,
   Users,
   Volume2,
@@ -31,7 +31,7 @@ import {
 } from './game/types';
 
 const SETTINGS_KEY = 'songgi_lift_settings_v1';
-const SAVE_KEY = 'songgi_lift_save_v1';
+const SAVE_KEY = 'songgi_lift_save_v2';
 
 function loadSettings(): GameSettings {
   try {
@@ -48,7 +48,7 @@ function loadSaveData(): GameSaveData {
     const raw = localStorage.getItem(SAVE_KEY);
     if (raw) {
       return {
-        currentFloor: 1,
+        currentFloor: 50,
         endlessUnlocked: false,
         bestEndlessFloor: 0,
         totalSurvivedFloors: 0,
@@ -59,7 +59,7 @@ function loadSaveData(): GameSaveData {
     // ignore
   }
   return {
-    currentFloor: 1,
+    currentFloor: 50,
     endlessUnlocked: false,
     bestEndlessFloor: 0,
     totalSurvivedFloors: 0,
@@ -67,8 +67,8 @@ function loadSaveData(): GameSaveData {
 }
 
 const INITIAL_HUD: HudState = {
-  floor: 1,
-  maxFloors: 50,
+  floor: 50,
+  maxFloors: 1,
   mode: 'story',
   phase: 'riding',
   integrity: 2,
@@ -87,10 +87,15 @@ const INITIAL_HUD: HudState = {
   survivedCount: 0,
   passengerCount: 0,
   jamProgress: 0,
+  bloodSplatter: 0,
+  canPickupDebris: false,
+  holdingDebrisLabel: null,
+  chainsawBreach: false,
+  chainsawProgress: 0,
 };
 
 const HOVER_LABELS: Record<string, string> = {
-  next: '[E] KEYINGI QAVAT (Xavfsiz)',
+  next: '[E] PASTGA TUSHISH ▼ (Xavfsiz)',
   close: '[E] ESHIKNI YOPISH (Xavf!)',
   open: '[E] ESHIKNI OCHISH',
   alarm: '[E] FAVQULODDA SIGNAL',
@@ -99,7 +104,7 @@ const HOVER_LABELS: Record<string, string> = {
 export default function App() {
   const mountRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<HorrorEngine | null>(null);
-  const lastSavedFloorRef = useRef<number>(1);
+  const lastSavedFloorRef = useRef<number>(50);
 
   const [settings, setSettings] = useState<GameSettings>(loadSettings);
   const [saveData, setSaveData] = useState<GameSaveData>(loadSaveData);
@@ -128,7 +133,7 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
-        startGame('story', 1);
+        startGame('story', 50);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -143,16 +148,19 @@ export default function App() {
     const engine = new HorrorEngine(container, settings, {
       onHudUpdate: (nextHud) => {
         setHud(nextHud);
-        // Persist floor progress only when floor changes
-        if (nextHud.floor > 1 && nextHud.floor !== lastSavedFloorRef.current) {
+        // Persist floor progress only when floor changes after surviving at least one floor
+        if (nextHud.floor !== lastSavedFloorRef.current && nextHud.survivedCount > 0) {
           lastSavedFloorRef.current = nextHud.floor;
           setSaveData((prev) => {
             const updated: GameSaveData = {
               ...prev,
-              currentFloor: nextHud.mode === 'story' ? Math.min(50, nextHud.floor) : prev.currentFloor,
+              currentFloor:
+                nextHud.mode === 'story'
+                  ? Math.max(1, Math.min(50, nextHud.floor))
+                  : prev.currentFloor,
               bestEndlessFloor:
                 nextHud.mode === 'endless'
-                  ? Math.max(prev.bestEndlessFloor, nextHud.floor)
+                  ? Math.max(prev.bestEndlessFloor, nextHud.survivedCount)
                   : prev.bestEndlessFloor,
               totalSurvivedFloors: prev.totalSurvivedFloors + 1,
             };
@@ -171,7 +179,7 @@ export default function App() {
         setSaveData((prev) => {
           const updated: GameSaveData = {
             ...prev,
-            currentFloor: Math.max(1, Math.min(50, floorReached)),
+            currentFloor: floorReached >= 1 ? Math.min(50, floorReached) : prev.currentFloor,
           };
           try {
             localStorage.setItem(SAVE_KEY, JSON.stringify(updated));
@@ -182,12 +190,12 @@ export default function App() {
         });
       },
       onVictory: () => {
-        lastSavedFloorRef.current = 1;
+        lastSavedFloorRef.current = 50;
         setScreen('victory');
         setSaveData((prev) => {
           const updated: GameSaveData = {
             ...prev,
-            currentFloor: 1,
+            currentFloor: 50,
             endlessUnlocked: true,
             totalSurvivedFloors: prev.totalSurvivedFloors + 1,
           };
@@ -260,14 +268,15 @@ export default function App() {
     }
   };
 
-  const startGame = (mode: GameMode, floor = 1) => {
-    lastSavedFloorRef.current = floor;
+  const startGame = (mode: GameMode, floor?: number) => {
+    const targetFloor = floor ?? (mode === 'story' ? 50 : -1);
+    lastSavedFloorRef.current = targetFloor;
     setActiveModal(null);
     setScreen('playing');
     if (isTouchDevice) {
       requestLandscapeFullscreen();
     }
-    engineRef.current?.startNewGame(mode, floor);
+    engineRef.current?.startNewGame(mode, targetFloor);
   };
 
   const resumeGame = () => {
@@ -311,6 +320,84 @@ export default function App() {
         <div className="pointer-events-none fixed inset-0 z-10 bg-red-900/35" />
       )}
 
+      {/* Camera Lens Blood Splatter & Dripping Streaks Overlay */}
+      {hud.bloodSplatter > 0.01 && (
+        <div
+          className="pointer-events-none fixed inset-0 z-10 overflow-hidden"
+          style={{
+            opacity: Math.min(1, hud.bloodSplatter),
+          }}
+        >
+          <svg
+            viewBox="0 0 1200 700"
+            preserveAspectRatio="none"
+            className="w-full h-full"
+            style={{
+              transform: `translateY(${((1 - hud.bloodSplatter) * 32).toFixed(1)}px)`,
+            }}
+          >
+            <defs>
+              <radialGradient id="bloodCoreA" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stopColor="#3b0202" stopOpacity="0.96" />
+                <stop offset="65%" stopColor="#7f0606" stopOpacity="0.88" />
+                <stop offset="100%" stopColor="#990b0b" stopOpacity="0" />
+              </radialGradient>
+              <linearGradient id="bloodDrip" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stopColor="#5c0303" stopOpacity="0.95" />
+                <stop offset="75%" stopColor="#880707" stopOpacity="0.82" />
+                <stop offset="100%" stopColor="#7a0505" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+
+            {/* Heavy lens impact blotches */}
+            <circle cx="240" cy="180" r="115" fill="url(#bloodCoreA)" />
+            <circle cx="950" cy="210" r="135" fill="url(#bloodCoreA)" />
+            <circle cx="590" cy="430" r="95" fill="url(#bloodCoreA)" />
+            <circle cx="430" cy="130" r="65" fill="url(#bloodCoreA)" />
+            <circle cx="770" cy="540" r="105" fill="url(#bloodCoreA)" />
+            <circle cx="150" cy="490" r="88" fill="url(#bloodCoreA)" />
+            <circle cx="1050" cy="480" r="92" fill="url(#bloodCoreA)" />
+
+            {/* Crisp organic splatter droplets across camera glass */}
+            <path
+              d="M210,130 C255,105 295,150 278,195 C260,235 205,248 182,202 C164,166 184,144 210,130 Z"
+              fill="#6e0404"
+              fillOpacity="0.78"
+            />
+            <path
+              d="M915,155 C975,140 1018,198 992,252 C966,296 896,282 888,225 C882,188 892,164 915,155 Z"
+              fill="#5e0303"
+              fillOpacity="0.82"
+            />
+            <path
+              d="M555,390 C600,372 644,412 626,458 C606,496 544,484 536,438 C532,412 538,398 555,390 Z"
+              fill="#6c0404"
+              fillOpacity="0.72"
+            />
+
+            {/* Scattered satellite drops */}
+            <circle cx="340" cy="270" r="16" fill="#7a0505" fillOpacity="0.82" />
+            <circle cx="365" cy="295" r="9" fill="#8b0707" fillOpacity="0.78" />
+            <circle cx="790" cy="145" r="18" fill="#6b0404" fillOpacity="0.82" />
+            <circle cx="825" cy="122" r="10" fill="#7e0606" fillOpacity="0.78" />
+            <circle cx="485" cy="310" r="12" fill="#740404" fillOpacity="0.76" />
+            <circle cx="675" cy="275" r="14" fill="#6e0404" fillOpacity="0.78" />
+            <circle cx="118" cy="320" r="15" fill="#720404" fillOpacity="0.8" />
+            <circle cx="1085" cy="315" r="14" fill="#6c0404" fillOpacity="0.8" />
+
+            {/* Gravity blood drips running down the lens */}
+            <rect x="228" y="195" width="11" height="270" rx="5.5" fill="url(#bloodDrip)" />
+            <rect x="255" y="180" width="7" height="210" rx="3.5" fill="url(#bloodDrip)" />
+            <rect x="425" y="140" width="8" height="235" rx="4" fill="url(#bloodDrip)" />
+            <rect x="588" y="430" width="10" height="240" rx="5" fill="url(#bloodDrip)" />
+            <rect x="936" y="215" width="12" height="310" rx="6" fill="url(#bloodDrip)" />
+            <rect x="974" y="205" width="8" height="230" rx="4" fill="url(#bloodDrip)" />
+            <rect x="768" y="520" width="9" height="175" rx="4.5" fill="url(#bloodDrip)" />
+            <rect x="148" y="485" width="8" height="190" rx="4" fill="url(#bloodDrip)" />
+          </svg>
+        </div>
+      )}
+
       {/* Non-blocking Landscape Mode Trigger on Mobile Portrait */}
       {isTouchDevice && isPortrait && (screen === 'menu' || screen === 'playing') && (
         <button
@@ -334,7 +421,7 @@ export default function App() {
             <div className="text-xs font-mono-hud text-zinc-400 tracking-widest flex items-center gap-3">
               <span>PSIXOLOGIK 3D HORROR</span>
               <span className="text-zinc-600">·</span>
-              <span className="text-red-500">50 QAVAT</span>
+              <span className="text-red-500">50 → 1 QAVAT</span>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -395,14 +482,14 @@ export default function App() {
             {/* Primary Menu Navigation */}
             <div className="flex flex-col gap-1.5 sm:gap-2 w-full max-w-xs">
               <button
-                onClick={() => startGame('story', 1)}
+                onClick={() => startGame('story', 50)}
                 className="w-full px-5 py-2.5 sm:px-6 sm:py-3.5 bg-red-800 hover:bg-red-700 text-white font-semibold tracking-wider text-left flex items-center justify-between transition-colors border border-red-500/70 shadow-lg"
               >
                 <span>O‘YINNI BOSHLASH</span>
                 <Play className="w-4 h-4" />
               </button>
 
-              {saveData.currentFloor > 1 && (
+              {saveData.currentFloor < 50 && saveData.currentFloor >= 1 && (
                 <button
                   onClick={() => startGame('story', saveData.currentFloor)}
                   className="w-full px-5 py-2 sm:px-6 sm:py-3 bg-zinc-950/95 hover:bg-zinc-900 text-zinc-100 font-medium tracking-wider text-left flex items-center justify-between border border-zinc-700 transition-colors"
@@ -416,7 +503,7 @@ export default function App() {
 
               {saveData.endlessUnlocked && (
                 <button
-                  onClick={() => startGame('endless', 1)}
+                  onClick={() => startGame('endless', -1)}
                   className="w-full px-5 py-2 sm:px-6 sm:py-3 bg-zinc-950/95 hover:bg-zinc-900 text-amber-300 font-medium tracking-wider text-left flex items-center justify-between border border-amber-700/50 transition-colors"
                 >
                   <span>CHEKSIZ REJIM (ENDLESS)</span>
@@ -450,7 +537,7 @@ export default function App() {
           </div>
 
           <div className="text-[11px] sm:text-xs font-mono-hud text-zinc-500 relative z-10 shrink-0">
-            Enter Boshlash · WASD Yurish · Sichqoncha Kamera · E Interaksiya · ESC Pauza
+            Enter Boshlash · WASD Yurish · Sichqoncha Kamera · E Interaksiya · G Olish/Otish · ESC Pauza
           </div>
         </div>
       )}
@@ -482,7 +569,7 @@ export default function App() {
                 <div className="font-mono-hud text-xl font-bold text-zinc-100 leading-tight">
                   {hud.floor}
                   {hud.mode === 'story' && (
-                    <span className="text-zinc-400 text-base">/{hud.maxFloors}</span>
+                    <span className="text-zinc-400 text-sm"> → {hud.maxFloors}</span>
                   )}
                 </div>
               </div>
@@ -573,18 +660,40 @@ export default function App() {
             </button>
           </div>
 
-          {/* Jammed Door Struggle Indicator */}
-          {hud.phase === 'jammed' && (
-            <div className="pointer-events-none fixed top-24 left-1/2 -translate-x-1/2 z-20 px-4 py-2 bg-red-950/95 border border-red-600 text-center">
-              <div className="text-xs font-mono-hud text-red-200 mb-1">
-                MAHLUQ ESHIKNI USHLAB TURIBDI! YOPISHNI QAYTA BOSING!
-              </div>
-              <div className="w-52 h-2 bg-black border border-red-800 mx-auto">
-                <div
-                  className="h-full bg-red-500 transition-all"
-                  style={{ width: `${Math.min(100, Math.round(hud.jamProgress * 100))}%` }}
-                />
-              </div>
+          {/* Jammed Door & Chainsaw Breach Warning Indicators */}
+          {(hud.phase === 'jammed' || hud.chainsawBreach) && (
+            <div className="pointer-events-none fixed top-24 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2">
+              {hud.phase === 'jammed' && (
+                <div className="px-4 py-2 bg-red-950/95 border border-red-600 text-center">
+                  <div className="text-xs font-mono-hud text-red-200 mb-1">
+                    {hud.jamPart === 'head'
+                      ? 'MAHLUQ BOSHINI TIQIB OLDI! QISIB UZISH UCHUN YOPISHNI BOSING!'
+                      : 'MAHLUQ QO‘LINI TIQIB OLDI! QISIB UZISH UCHUN YOPISHNI BOSING!'}
+                  </div>
+                  <div className="w-52 h-2 bg-black border border-red-800 mx-auto">
+                    <div
+                      className="h-full bg-red-500 transition-all"
+                      style={{ width: `${Math.min(100, Math.round(hud.jamProgress * 100))}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {hud.chainsawBreach && (
+                <div className="px-4 py-2 bg-amber-950/95 border border-orange-500 text-center">
+                  <div className="text-xs font-mono-hud text-amber-200 mb-1">
+                    MOTOPILALI QOTIL ESHIKNI TESHMOQDA! SIGNAL [4], YOPISH [2] YOKI OTING!
+                  </div>
+                  <div className="w-56 h-2 bg-black border border-orange-700 mx-auto">
+                    <div
+                      className="h-full bg-orange-500 transition-all"
+                      style={{
+                        width: `${Math.min(100, Math.round(hud.chainsawProgress * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -596,8 +705,8 @@ export default function App() {
             />
           )}
 
-          {/* Player Hand Emotion Bar (Beckon & Warn Monster) */}
-          <div className="fixed bottom-[74px] left-1/2 -translate-x-1/2 z-20 flex items-center gap-2">
+          {/* Player Hand Emotion & Debris Pickup/Throw Bar */}
+          <div className="fixed bottom-[74px] left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 max-w-[96vw]">
             <button
               onClick={() => engineRef.current?.performEmotion('beckon')}
               className="px-3 py-1.5 bg-black/85 hover:bg-emerald-950/90 active:bg-emerald-900 border border-emerald-700/70 text-emerald-200 text-[11px] sm:text-xs font-mono-hud flex items-center gap-1.5 whitespace-nowrap"
@@ -617,6 +726,26 @@ export default function App() {
               <span>MAHLUQ!</span>
               {!showTouch && <span className="text-red-400/70">[R]</span>}
             </button>
+
+            {(hud.canPickupDebris || hud.holdingDebrisLabel) && (
+              <button
+                onClick={() => engineRef.current?.pickupOrThrowDebris()}
+                className={`px-3 py-1.5 border text-[11px] sm:text-xs font-mono-hud font-semibold flex items-center gap-1.5 whitespace-nowrap ${
+                  hud.holdingDebrisLabel
+                    ? 'bg-orange-950/95 hover:bg-orange-900 active:bg-orange-800 border-orange-500 text-orange-100'
+                    : 'bg-amber-950/95 hover:bg-amber-900 active:bg-amber-800 border-amber-500 text-amber-100'
+                }`}
+                title="Uzilgan mahluq qismini olish yoki tashqariga otish (G)"
+              >
+                <Hand className="w-3.5 h-3.5" />
+                <span>
+                  {hud.holdingDebrisLabel
+                    ? `OTISH (${hud.holdingDebrisLabel})`
+                    : 'OLISH'}
+                </span>
+                {!showTouch && <span className="opacity-75">[G]</span>}
+              </button>
+            )}
           </div>
 
           {/* Bottom Unified Elevator Action Dock */}
@@ -643,8 +772,8 @@ export default function App() {
               onClick={() => triggerPanel('next')}
               className="px-4 py-2.5 min-h-[44px] bg-emerald-900/90 hover:bg-emerald-800 active:bg-emerald-700 border border-emerald-600 text-white text-xs font-mono-hud font-semibold flex items-center gap-1.5 whitespace-nowrap"
             >
-              <ArrowUp className="w-4 h-4" />
-              <span>KEYINGI ▲</span>
+              <ArrowDown className="w-4 h-4" />
+              <span>PASTGA ▼</span>
               {!showTouch && <span className="text-emerald-200/70">[3]</span>}
             </button>
 
@@ -740,7 +869,7 @@ export default function App() {
 
             <div className="flex flex-col sm:flex-row gap-3">
               <button
-                onClick={() => startGame(hud.mode, hud.mode === 'story' ? hud.floor : 1)}
+                onClick={() => startGame(hud.mode, hud.mode === 'story' ? hud.floor : -1)}
                 className="flex-1 py-3 bg-red-800 hover:bg-red-700 text-white text-sm font-semibold flex items-center justify-center gap-2"
               >
                 <RotateCcw className="w-4 h-4" />
@@ -758,22 +887,22 @@ export default function App() {
       )}
 
       {/* ============================================================
-          VICTORY MODAL (50th Floor Escaped + Endless Mode Unlocked!)
+          VICTORY MODAL (Floor 50 -> 1 Escaped + Endless Mode Unlocked!)
          ============================================================ */}
       {screen === 'victory' && (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/92 p-4">
           <div className="w-full max-w-md bg-zinc-950 border border-amber-700/70 p-8 text-center space-y-6">
             <div className="space-y-2">
               <div className="text-xs font-mono-hud text-emerald-400 tracking-widest">
-                50-QAVAT MUVAFFAQIYATLI O‘TILDI
+                50-QAVATDAN 1-QAVATGACHA YETIB KELDINGIZ
               </div>
               <h2 className="font-horror text-3xl text-amber-300 tracking-wider">
                 TIRIK QOLDINGIZ
               </h2>
               <p className="text-sm text-zinc-300">
-                Siz barcha 50 qavatdagi dahshatlardan omon chiqdingiz
+                Siz 50-qavatdan 1-qavatgacha barcha dahshatlardan omon tushdingiz
                 {hud.passengerCount > 0
-                  ? ` va ${hud.passengerCount} nafar yo‘lovchini oxirigacha olib chiqdingiz`
+                  ? ` va ${hud.passengerCount} nafar yo‘lovchini oxirigacha olib tushdingiz`
                   : ''}
                 . Endi yangi{' '}
                 <strong className="text-amber-300">Cheksiz Rejim (Endless Mode)</strong> ochildi!
@@ -782,7 +911,7 @@ export default function App() {
 
             <div className="flex flex-col gap-2.5">
               <button
-                onClick={() => startGame('endless', 1)}
+                onClick={() => startGame('endless', -1)}
                 className="w-full py-3 bg-amber-700 hover:bg-amber-600 text-white text-sm font-semibold tracking-wider"
               >
                 CHEKSIZ REJIMNI BOSHLASH (ENDLESS)

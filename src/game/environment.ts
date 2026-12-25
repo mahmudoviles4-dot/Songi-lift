@@ -56,6 +56,9 @@ export interface EnvironmentRig {
   updateCeilingLights: (time: number, cabFlicker: number, alarmActive: boolean, blackout: boolean) => void;
   applyTheme: (theme: 'rust' | 'morgue' | 'asylum' | 'abyss', anomaly: AnomalyKind, floor: number) => void;
   triggerSparks: () => void;
+  triggerWallSmash: (side: -1 | 1) => { x: number; z: number };
+  burstApartmentDoor: (doorIndex: number) => { x: number; z: number; side: -1 | 1 };
+  setChainsawBreach: (active: boolean, progress: number) => void;
   updateParticles: (dt: number, time: number) => void;
   dispose: () => void;
 }
@@ -286,16 +289,33 @@ export function buildHorrorEnvironment(
   header.position.set(0, 2.49, -1.25);
   cabGroup.add(header);
 
-  // Handrails (TubeGeometry) on Left & Back
-  const railCurve = new THREE.CatmullRomCurve3([
+  // Handrails (TubeGeometry) flanking Left & Back corners without crossing the full-length mirror
+  const leftRailCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-1.14, 0.96, -0.9),
     new THREE.Vector3(-1.14, 0.96, 1.05),
     new THREE.Vector3(-1.05, 0.96, 1.14),
-    new THREE.Vector3(1.05, 0.96, 1.14),
+    new THREE.Vector3(-0.74, 0.96, 1.14),
   ]);
-  const railMesh = new THREE.Mesh(new THREE.TubeGeometry(railCurve, 28, 0.025, 10, false), brassMat);
-  railMesh.castShadow = true;
-  cabGroup.add(railMesh);
+  const leftRailMesh = new THREE.Mesh(
+    new THREE.TubeGeometry(leftRailCurve, 24, 0.025, 10, false),
+    brassMat,
+  );
+  leftRailMesh.castShadow = true;
+  cabGroup.add(leftRailMesh);
+
+  const rightRailCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.74, 0.96, 1.14),
+    new THREE.Vector3(1.05, 0.96, 1.14),
+    new THREE.Vector3(1.14, 0.96, 1.05),
+    new THREE.Vector3(1.14, 0.96, 0.28),
+  ]);
+  const rightRailMesh = new THREE.Mesh(
+    new THREE.TubeGeometry(rightRailCurve, 18, 0.025, 10, false),
+    brassMat,
+  );
+  rightRailMesh.castShadow = true;
+  cabGroup.add(rightRailMesh);
+  disposables.push(leftRailMesh.geometry, rightRailMesh.geometry);
 
   // Industrial Plaque on Left Wall
   const plaqueMat = new THREE.MeshStandardMaterial({
@@ -308,35 +328,31 @@ export function buildHorrorEnvironment(
   cabGroup.add(plaque);
   disposables.push(plaqueMat);
 
-  // Mirror on Back Wall (Real Reflector on GPU, dark reflective glass on SoftwareGL)
-  const mirrorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.36, 1.05, 0.05), darkTrimMat);
-  mirrorFrame.position.set(0, 1.56, 1.22);
+  // Full-Length Mirror on Back Wall (shows complete player body from head to boots)
+  const mirrorFrame = new THREE.Mesh(new THREE.BoxGeometry(1.38, 1.98, 0.05), darkTrimMat);
+  mirrorFrame.position.set(0, 1.15, 1.22);
   cabGroup.add(mirrorFrame);
 
-  if (!isSoftwareGl) {
-    const mirrorGeo = new THREE.PlaneGeometry(1.24, 0.93);
-    const reflector = new Reflector(mirrorGeo, {
-      clipBias: 0.003,
-      textureWidth: 512,
-      textureHeight: 512,
-      color: 0x6f7b78,
-    });
-    reflector.position.set(0, 1.56, 1.193);
-    reflector.rotation.y = Math.PI;
-    cabGroup.add(reflector);
-  } else {
-    const mirrorFallbackMat = new THREE.MeshStandardMaterial({
-      color: 0x3e4847,
-      roughness: 0.1,
-      metalness: 0.95,
-      envMapIntensity: 1.8,
-    });
-    const mirrorPlane = new THREE.Mesh(new THREE.PlaneGeometry(1.24, 0.93), mirrorFallbackMat);
-    mirrorPlane.position.set(0, 1.56, 1.193);
-    mirrorPlane.rotation.y = Math.PI;
-    cabGroup.add(mirrorPlane);
-    disposables.push(mirrorFallbackMat);
-  }
+  const mirrorGeo = new THREE.PlaneGeometry(1.26, 1.88);
+  const reflector = new Reflector(mirrorGeo, {
+    clipBias: 0.003,
+    textureWidth: isSoftwareGl ? 256 : 512,
+    textureHeight: isSoftwareGl ? 256 : 768,
+    multisample: isSoftwareGl ? 0 : 2,
+    color: 0x8c9b97,
+  });
+  reflector.position.set(0, 1.15, 1.193);
+  reflector.rotation.y = Math.PI;
+  const baseMirrorRender = reflector.onBeforeRender;
+  reflector.onBeforeRender = function (renderer, sc, cam, geometry, material, group) {
+    const reflectionCam = reflector.getReflectionCamera(cam);
+    reflectionCam.layers.enable(0);
+    reflectionCam.layers.enable(2); // Render full-body player avatar
+    reflectionCam.layers.disable(3); // Hide camera-attached first-person arms in mirror
+    baseMirrorRender.call(this, renderer, sc, cam, geometry, material, group);
+  };
+  cabGroup.add(reflector);
+  disposables.push(mirrorGeo, reflector);
 
   // Ceiling Fluorescent Fixture & Cage
   const cabTubeMat = new THREE.MeshStandardMaterial({
@@ -619,6 +635,59 @@ export function buildHorrorEnvironment(
   corrWallR.receiveShadow = true;
   corridorGroup.add(corrWallR);
 
+  // Breakable concrete wall breach decals + dark shattered interior openings + flying rubble chunks
+  const breachHoleMat = new THREE.MeshStandardMaterial({
+    color: 0x030304,
+    roughness: 0.95,
+    metalness: 0.05,
+  });
+  const concreteChunkMat = new THREE.MeshStandardMaterial({
+    color: 0x52525b,
+    roughness: 0.94,
+    metalness: 0.04,
+  });
+  disposables.push(breachHoleMat, concreteChunkMat);
+
+  const createWallBreachNode = (side: -1 | 1, zPos: number) => {
+    const holeGroup = new THREE.Group();
+    holeGroup.position.set(side * (corrW / 2 - 0.015), 1.15, zPos);
+    holeGroup.rotation.y = side === -1 ? Math.PI / 2 : -Math.PI / 2;
+    holeGroup.visible = false;
+
+    const voidOpening = new THREE.Mesh(new THREE.PlaneGeometry(1.55, 2.2), breachHoleMat);
+    holeGroup.add(voidOpening);
+
+    // Jagged broken concrete rim slabs framing the smashed hole
+    for (let k = 0; k < 8; k++) {
+      const ang = (k / 8) * Math.PI * 2;
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.22, 0.14), concreteChunkMat);
+      slab.position.set(Math.cos(ang) * 0.72, Math.sin(ang) * 1.02, 0.04);
+      slab.rotation.z = ang + 0.35;
+      holeGroup.add(slab);
+    }
+    corridorGroup.add(holeGroup);
+    return { holeGroup, zPos, side };
+  };
+
+  const wallBreachLeft = createWallBreachNode(-1, -7.2);
+  const wallBreachRight = createWallBreachNode(1, -11.4);
+
+  const rubbleChunks: { mesh: THREE.Mesh; vel: THREE.Vector3; ang: THREE.Vector3; active: boolean }[] = [];
+  for (let i = 0; i < 18; i++) {
+    const chunk = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.09 + (i % 3) * 0.045, 0),
+      concreteChunkMat,
+    );
+    chunk.visible = false;
+    corridorGroup.add(chunk);
+    rubbleChunks.push({
+      mesh: chunk,
+      vel: new THREE.Vector3(),
+      ang: new THREE.Vector3(),
+      active: false,
+    });
+  }
+
   // Far end wall with eerie exit doorway frame
   const corrEndWall = new THREE.Mesh(new THREE.PlaneGeometry(corrW, corrH), corridorWallMat);
   corrEndWall.position.set(0, corrH / 2, -1.3 - corrLen);
@@ -698,10 +767,53 @@ export function buildHorrorEnvironment(
       knob.position.set(side * -0.04, 1.02, 0.82);
       pivot.add(leaf, knob);
       pivot.rotation.y = (i + (side === 1 ? 1 : 0)) % 2 === 0 ? side * 0.16 : 0;
+      pivot.userData.side = side;
+      pivot.userData.doorZ = z;
+      pivot.userData.targetRotY = pivot.rotation.y;
       corridorGroup.add(pivot);
       ajarDoors.push(pivot);
     }
   }
+
+  // Chainsaw Door Breach Rig (protruding spinning chainsaw blade piercing the closed steel elevator door!)
+  const chainsawBreachGroup = new THREE.Group();
+  chainsawBreachGroup.position.set(0, 1.24, -1.16);
+  chainsawBreachGroup.visible = false;
+
+  const sawBarMat = new THREE.MeshStandardMaterial({
+    color: 0x9ca3af,
+    roughness: 0.25,
+    metalness: 0.92,
+  });
+  const sawGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xff4500,
+    emissive: 0xff3b00,
+    emissiveIntensity: 3.4,
+    roughness: 0.2,
+  });
+  disposables.push(sawBarMat, sawGlowMat);
+
+  const hotSlit = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.34, 0.08), sawGlowMat);
+  hotSlit.position.set(0, 0, 0.01);
+  chainsawBreachGroup.add(hotSlit);
+
+  const piercedBlade = new THREE.Group();
+  piercedBlade.position.set(0, 0, 0.12);
+  const bladeBar = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.085, 0.38), sawBarMat);
+  piercedBlade.add(bladeBar);
+  const sawTeeth: THREE.Mesh[] = [];
+  for (let t = 0; t < 10; t++) {
+    const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.032, 4), sawBarMat);
+    tooth.position.set(0, t < 5 ? 0.05 : -0.05, -0.15 + (t % 5) * 0.075);
+    tooth.rotation.z = t < 5 ? 0 : Math.PI;
+    piercedBlade.add(tooth);
+    sawTeeth.push(tooth);
+  }
+  chainsawBreachGroup.add(piercedBlade);
+  cabGroup.add(chainsawBreachGroup);
+
+  let chainsawActive = false;
+  let chainsawProg = 0;
 
   // Corridor Hanging Lights + Volumetric Cones
   const corridorLights: CorridorLightNode[] = [];
@@ -840,8 +952,108 @@ export function buildHorrorEnvironment(
     sparkGeo.attributes.position.needsUpdate = true;
   };
 
+  const triggerWallSmash = (side: -1 | 1) => {
+    const node = side === -1 ? wallBreachLeft : wallBreachRight;
+    node.holeGroup.visible = true;
+    const wx = side * (corrW / 2 - 0.15);
+    for (let i = 0; i < rubbleChunks.length; i++) {
+      const c = rubbleChunks[i];
+      c.active = true;
+      c.mesh.visible = true;
+      c.mesh.position.set(
+        wx,
+        0.5 + Math.random() * 1.6,
+        node.zPos + (Math.random() - 0.5) * 1.1,
+      );
+      c.vel.set(
+        -side * (1.8 + Math.random() * 2.8),
+        1.2 + Math.random() * 2.6,
+        (Math.random() - 0.5) * 2.4,
+      );
+      c.ang.set(
+        (Math.random() - 0.5) * 10,
+        (Math.random() - 0.5) * 10,
+        (Math.random() - 0.5) * 10,
+      );
+    }
+    return { x: side * (corrW / 2 - 0.35), z: node.zPos };
+  };
+
+  const burstApartmentDoor = (doorIndex: number) => {
+    const idx = Math.max(0, Math.min(ajarDoors.length - 1, doorIndex));
+    const door = ajarDoors[idx];
+    const side = (door.userData.side as -1 | 1) || -1;
+    // Swing door aggressively inward into the corridor!
+    door.userData.targetRotY = side * 1.38;
+    return {
+      x: side * (corrW / 2 - 0.35),
+      z: (door.userData.doorZ as number) || -6.0,
+      side,
+    };
+  };
+
+  const setChainsawBreach = (active: boolean, progress: number) => {
+    chainsawActive = active;
+    chainsawProg = THREE.MathUtils.clamp(progress, 0, 1);
+    chainsawBreachGroup.visible = active;
+  };
+
   const updateParticles = (dt: number, time: number) => {
     fanBlades.rotation.y += dt * 4.5;
+
+    // Smoothly animate slamming apartment doors
+    for (const d of ajarDoors) {
+      const target = typeof d.userData.targetRotY === 'number' ? (d.userData.targetRotY as number) : 0;
+      d.rotation.y = THREE.MathUtils.lerp(d.rotation.y, target, Math.min(1, dt * 11));
+    }
+
+    // Update flying concrete rubble chunks
+    for (const c of rubbleChunks) {
+      if (!c.active) continue;
+      c.vel.y -= 9.8 * dt;
+      c.mesh.position.x = THREE.MathUtils.clamp(c.mesh.position.x + c.vel.x * dt, -corrW / 2 + 0.1, corrW / 2 - 0.1);
+      c.mesh.position.y += c.vel.y * dt;
+      c.mesh.position.z += c.vel.z * dt;
+      c.mesh.rotation.x += c.ang.x * dt;
+      c.mesh.rotation.y += c.ang.y * dt;
+      c.mesh.rotation.z += c.ang.z * dt;
+      if (c.mesh.position.y <= 0.08) {
+        c.mesh.position.y = 0.08;
+        c.vel.y = -c.vel.y * 0.28;
+        c.vel.x *= 0.55;
+        c.vel.z *= 0.55;
+        c.ang.multiplyScalar(0.5);
+        if (Math.abs(c.vel.y) < 0.35) {
+          c.active = false;
+        }
+      }
+    }
+
+    // Chainsaw door piercing vibration & hot steel sparks!
+    if (chainsawActive) {
+      piercedBlade.position.x = Math.sin(time * 58) * 0.012;
+      piercedBlade.position.y = Math.cos(time * 47) * 0.014 - chainsawProg * 0.22;
+      piercedBlade.position.z = -0.02 + chainsawProg * 0.24 + Math.sin(time * 40) * 0.015;
+      hotSlit.scale.y = 0.55 + chainsawProg * 0.9;
+      hotSlit.position.y = -chainsawProg * 0.1;
+      for (let t = 0; t < sawTeeth.length; t++) {
+        const base = -0.15 + ((t % 5) * 0.075);
+        const shift = ((time * 2.4) % 0.075);
+        sawTeeth[t].position.z = base + (t < 5 ? shift : -shift);
+      }
+      // Emit continuous door-cutting sparks!
+      sparkLife = Math.max(sparkLife, 0.75);
+      for (let i = 0; i < 6; i++) {
+        const idx = Math.floor(Math.random() * sparkCount) * 3;
+        sparkPos[idx] = (Math.random() - 0.5) * 0.08;
+        sparkPos[idx + 1] = 1.24 - chainsawProg * 0.15 + (Math.random() - 0.5) * 0.14;
+        sparkPos[idx + 2] = -1.1;
+        sparkVel[idx] = (Math.random() - 0.5) * 2.2;
+        sparkVel[idx + 1] = 0.4 + Math.random() * 1.8;
+        sparkVel[idx + 2] = 1.2 + Math.random() * 2.6;
+      }
+      sparkGeo.attributes.position.needsUpdate = true;
+    }
 
     if (sparkLife > 0) {
       sparkLife = Math.max(0, sparkLife - dt * 1.3);
@@ -950,10 +1162,20 @@ export function buildHorrorEnvironment(
     const showBlood = anomaly === 'blood_floor' || theme === 'abyss';
     for (const p of bloodPuddles) p.visible = showBlood;
 
+    wallBreachLeft.holeGroup.visible = false;
+    wallBreachRight.holeGroup.visible = false;
+    chainsawActive = false;
+    chainsawBreachGroup.visible = false;
+    for (const c of rubbleChunks) {
+      c.active = false;
+      c.mesh.visible = false;
+    }
     for (let i = 0; i < ajarDoors.length; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      ajarDoors[i].rotation.y =
+      const baseRot =
         anomaly === 'whispering_doors' ? side * (0.45 + (i % 3) * 0.15) : (i % 3 === 0 ? side * 0.16 : 0);
+      ajarDoors[i].rotation.y = baseRot;
+      ajarDoors[i].userData.targetRotY = baseRot;
     }
   };
 
@@ -980,6 +1202,9 @@ export function buildHorrorEnvironment(
     updateCeilingLights,
     applyTheme,
     triggerSparks,
+    triggerWallSmash,
+    burstApartmentDoor,
+    setChainsawBreach,
     updateParticles,
     dispose: () => {
       for (const d of disposables) d.dispose();

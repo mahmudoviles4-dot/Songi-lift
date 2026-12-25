@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 
-export type HandAction = 'idle' | 'press' | 'beckon' | 'point_monster';
+export type HandAction = 'idle' | 'press' | 'beckon' | 'point_monster' | 'pickup' | 'throw';
 
 export interface PlayerHandsRig {
   root: THREE.Group;
+  holdAnchor: THREE.Group;
   triggerButtonPress: (buttonLocalPos?: THREE.Vector3) => void;
   triggerGesture: (gesture: 'beckon' | 'point_monster') => void;
+  triggerPickup: () => void;
+  triggerThrow: () => void;
   triggerFlashlightClick: () => void;
   setFlashlightState: (on: boolean) => void;
   update: (
@@ -150,6 +153,11 @@ export function createPlayerHands(): PlayerHandsRig {
   }
   rightHandPivot.add(curledFingersPivot);
 
+  // Attachment anchor for holding severed monster head/arm in first-person right hand
+  const holdAnchor = new THREE.Group();
+  holdAnchor.position.set(0.0, 0.02, -0.075);
+  rightHandPivot.add(holdAnchor);
+
   // ============================================================
   // LEFT ARM & FLASHLIGHT HAND
   // ============================================================
@@ -217,6 +225,7 @@ export function createPlayerHands(): PlayerHandsRig {
 
   return {
     root,
+    holdAnchor,
 
     triggerButtonPress(buttonLocalPos?: THREE.Vector3) {
       action = 'press';
@@ -238,6 +247,18 @@ export function createPlayerHands(): PlayerHandsRig {
       action = gesture;
       actionTimer = 0;
       actionDuration = gesture === 'beckon' ? 1.1 : 1.15;
+    },
+
+    triggerPickup() {
+      action = 'pickup';
+      actionTimer = 0;
+      actionDuration = 0.42;
+    },
+
+    triggerThrow() {
+      action = 'throw';
+      actionTimer = 0;
+      actionDuration = 0.44;
     },
 
     triggerFlashlightClick() {
@@ -346,6 +367,28 @@ export function createPlayerHands(): PlayerHandsRig {
         );
         indexFingerPivot.rotation.x = THREE.MathUtils.lerp(-0.35, 0.05, envelope);
         curledFingersPivot.rotation.x = THREE.MathUtils.lerp(-0.75, -1.65, envelope);
+      } else if (action === 'pickup') {
+        const arc = Math.sin(p * Math.PI);
+        rightArm.position.set(
+          THREE.MathUtils.lerp(_restRightPos.x, 0.08, arc),
+          _restRightPos.y - arc * 0.14,
+          _restRightPos.z - arc * 0.12,
+        );
+        rightArm.rotation.set(-0.45 * arc, 0.1, -0.12);
+        indexFingerPivot.rotation.x = -0.95;
+        curledFingersPivot.rotation.x = -1.25;
+      } else if (action === 'throw') {
+        // Pull back then whip forward to hurl severed monster part!
+        const windup = p < 0.25 ? p / 0.25 : 1 - (p - 0.25) / 0.75;
+        const whip = p >= 0.25 ? Math.sin(((p - 0.25) / 0.75) * Math.PI) : 0;
+        rightArm.position.set(
+          THREE.MathUtils.lerp(_restRightPos.x, 0.06, whip),
+          _restRightPos.y + windup * 0.08 - whip * 0.04,
+          _restRightPos.z + windup * 0.08 - whip * 0.26,
+        );
+        rightArm.rotation.set(windup * 0.45 - whip * 0.95, 0.08, -0.15);
+        indexFingerPivot.rotation.x = THREE.MathUtils.lerp(-1.1, 0.05, whip);
+        curledFingersPivot.rotation.x = THREE.MathUtils.lerp(-1.35, 0.05, whip);
       }
 
       if (p >= 1) {

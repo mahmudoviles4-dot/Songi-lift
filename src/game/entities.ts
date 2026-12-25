@@ -22,7 +22,9 @@ export type EntityAIState =
   | 'vanished'
   | 'blink_lunge'
   | 'ceiling_stalk'
-  | 'stagger_charge';
+  | 'stagger_charge'
+  | 'side_ambush'
+  | 'chainsaw_saw';
 
 export type EntitySoundStyle =
   | 'none'
@@ -35,7 +37,8 @@ export type EntitySoundStyle =
   | 'shriek'
   | 'static'
   | 'bone_snap'
-  | 'wet_slither';
+  | 'wet_slither'
+  | 'chainsaw';
 
 export interface EntityInstance {
   kind: EntityKind;
@@ -44,6 +47,8 @@ export interface EntityInstance {
   root: THREE.Group;
   headPivot: THREE.Group;
   jawPivot: THREE.Group | null;
+  splitFaceLeft: THREE.Group | null;
+  splitFaceRight: THREE.Group | null;
   torsoPivot: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
@@ -66,6 +71,8 @@ export interface EntityInstance {
   soundCooldown: number;
   emotionState: 'none' | 'hurried' | 'panicked';
   emotionTimer: number;
+  jamPart: 'arm' | 'head';
+  severedPart: 'none' | 'arm' | 'head';
   update: (
     dt: number,
     elapsed: number,
@@ -76,7 +83,12 @@ export interface EntityInstance {
 }
 
 export function isFriendlyHuman(kind: EntityKind): boolean {
-  return kind === 'oddiy_yolovchi' || kind === 'ayol_yolovchi' || kind === 'bola_yolovchi';
+  return (
+    kind === 'oddiy_yolovchi' ||
+    kind === 'ayol_yolovchi' ||
+    kind === 'bola_yolovchi' ||
+    kind === 'keksa_yolovchi'
+  );
 }
 
 export const ENTITY_CATALOG: Record<
@@ -100,6 +112,12 @@ export const ENTITY_CATALOG: Record<
     dangerous: false,
     sound: 'normal_steps',
     hint: 'Ryukzakli kichkina bola. Yo‘lakda uning orqasidagi soyalarga ham diqqat qiling!',
+  },
+  keksa_yolovchi: {
+    name: 'Keksa Oqsoqol',
+    dangerous: false,
+    sound: 'normal_steps',
+    hint: 'Shlyapali va hassali keksa yo‘lovchi. Xavfsiz bo‘lsa liftga chiqadi, lekin orqasini tekshiring!',
   },
   soya_odam: {
     name: 'Uzun Bo‘yli Soya',
@@ -196,6 +214,24 @@ export const ENTITY_CATALOG: Record<
     dangerous: true,
     sound: 'scrape',
     hint: 'Ikki boshli bahaybat mahluq. Og‘ir bolta sudrab oqsoqlanib keladi va birdan yugurib tashlanadi!',
+  },
+  motopila_qotil: {
+    name: 'Matopilali Qotil',
+    dangerous: true,
+    sound: 'chainsaw',
+    hint: 'Qo‘lidagi matopila bilan yopiq lift eshigini ham teshib kirishga urinadi! Signal yoki zarba bilan to‘xtating!',
+  },
+  devor_yirtqich: {
+    name: 'Devor Buzuvchi',
+    dangerous: true,
+    sound: 'growl',
+    hint: 'Beton devorni buzib yo‘lakka otilib chiqadigan bahaybat maxluq!',
+  },
+  uydan_chiquvchi: {
+    name: 'Xona Ovchisi',
+    dangerous: true,
+    sound: 'skitter',
+    hint: 'Yo‘lakdagi kvartira eshiklarini buzib ochib to‘satdan liftga yugurib keladi!',
   },
 };
 
@@ -378,27 +414,31 @@ export function createHorrorEntity(kind: EntityKind): EntityInstance {
     kind === 'oddiy_yolovchi' ||
     kind === 'ayol_yolovchi' ||
     kind === 'bola_yolovchi' ||
+    kind === 'keksa_yolovchi' ||
     kind === 'niqobli_egizak';
   const humanCoats = ['#27303d', '#3a342e', '#1e2724', '#33292a'];
   const womanCoats = ['#4c1d2c', '#293540', '#3f3834', '#22332c'];
   const childCoats = ['#1e3a5f', '#4d3319', '#2b4534', '#4a2530'];
+  const elderCoats = ['#3b3630', '#2b2d32', '#3f3328'];
   const pickedCoat =
     kind === 'ayol_yolovchi'
       ? womanCoats[Math.floor(Math.random() * womanCoats.length)]
       : kind === 'bola_yolovchi'
         ? childCoats[Math.floor(Math.random() * childCoats.length)]
-        : humanCoats[Math.floor(Math.random() * humanCoats.length)];
+        : kind === 'keksa_yolovchi'
+          ? elderCoats[Math.floor(Math.random() * elderCoats.length)]
+          : humanCoats[Math.floor(Math.random() * humanCoats.length)];
 
   const isNaturalHuman = isFriendlyHuman(kind);
   const paleSkinTex = createSkinTexture(
-    isNaturalHuman ? '#b8a898' : '#8c837a',
+    isNaturalHuman ? '#c4af9d' : '#8c837a',
     isNaturalHuman ? 'rgba(90,45,45,0.22)' : 'rgba(95,12,12,0.5)',
     !isNaturalHuman,
   );
   const darkFleshTex = createSkinTexture('#261715', 'rgba(135,10,10,0.55)', true);
   const clothTex = createClothTexture(
-    isHumanLike ? pickedCoat : kind === 'qonli_shifokor' ? '#4f4a44' : '#121316',
-    kind === 'qonli_shifokor',
+    isHumanLike ? pickedCoat : kind === 'qonli_shifokor' || kind === 'motopila_qotil' ? '#4a3d38' : '#121316',
+    kind === 'qonli_shifokor' || kind === 'motopila_qotil',
   );
   disposables.push(paleSkinTex, darkFleshTex, clothTex);
 
@@ -456,38 +496,64 @@ export function createHorrorEntity(kind: EntityKind): EntityInstance {
   torsoPivot.add(headPivot);
 
   let jawPivot: THREE.Group | null = null;
+  let splitFaceLeft: THREE.Group | null = null;
+  let splitFaceRight: THREE.Group | null = null;
   const leftArm = new THREE.Group();
   const rightArm = new THREE.Group();
   const leftLeg = new THREE.Group();
   const rightLeg = new THREE.Group();
 
   // ============================================================
-  // 1. REALISTIC HUMANS (MAN / WOMAN / CHILD) & DISGUISED MIMIC
+  // 1. REALISTIC HUMANS (MAN / WOMAN / CHILD / ELDER) & SPLIT-FACE MIMIC
   // ============================================================
   if (isHumanLike) {
-    const isWoman = kind === 'ayol_yolovchi';
+    const mimicStyle = kind === 'niqobli_egizak' ? (Math.random() < 0.45 ? 'woman' : 'man') : null;
+    const isWoman = kind === 'ayol_yolovchi' || mimicStyle === 'woman';
     const isChild = kind === 'bola_yolovchi';
+    const isElder = kind === 'keksa_yolovchi';
 
     if (isChild) {
       root.scale.setScalar(0.68);
     }
 
+    const shirtMat = new THREE.MeshStandardMaterial({
+      color: isWoman ? 0xd6d3d1 : 0xe5e7eb,
+      roughness: 0.85,
+      metalness: 0.02,
+    });
+    const leatherMat = new THREE.MeshStandardMaterial({
+      color: 0x261a14,
+      roughness: 0.52,
+      metalness: 0.14,
+    });
+    const silverHairMat = new THREE.MeshStandardMaterial({
+      color: 0xcbd5e1,
+      roughness: 0.78,
+      metalness: 0.04,
+    });
+    const lipMat = new THREE.MeshStandardMaterial({
+      color: isWoman ? 0x7f363c : 0x8f5b55,
+      roughness: 0.48,
+      metalness: 0.04,
+    });
+    disposables.push(shirtMat, leatherMat, silverHairMat, lipMat);
+
     const torso = createLatheTorso(
       isWoman
         ? [
-            [0.01, -0.22],
-            [0.24, -0.18],
-            [0.15, 0.14],
+            [0.01, -0.26],
+            [0.25, -0.21],
+            [0.145, 0.14],
             [0.14, 0.3],
-            [0.18, 0.5],
+            [0.185, 0.5],
             [0.09, 0.59],
             [0.0, 0.6],
           ]
         : [
-            [0.01, -0.05],
-            [0.19, 0.0],
-            [0.17, 0.25],
-            [0.21, 0.52],
+            [0.01, -0.1],
+            [0.2, -0.02],
+            [0.175, 0.25],
+            [0.22, 0.52],
             [0.11, 0.6],
             [0.0, 0.61],
           ],
@@ -495,151 +561,269 @@ export function createHorrorEntity(kind: EntityKind): EntityInstance {
     );
     torsoPivot.add(torso);
 
-    // Coat collar & buttons (or child backpack)
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.025, 8, 14), coatMat);
+    // Shirt chest V-insert, coat lapels, waist belt & buttons
+    const shirtFront = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.24, 0.04), shirtMat);
+    shirtFront.position.set(0, 0.46, isWoman ? 0.145 : 0.175);
+    torsoPivot.add(shirtFront);
+
+    for (const sx of [-1, 1]) {
+      const lapel = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.26, 0.03), coatMat);
+      lapel.position.set(sx * 0.065, 0.44, isWoman ? 0.16 : 0.19);
+      lapel.rotation.z = sx * -0.22;
+      torsoPivot.add(lapel);
+    }
+
+    const belt = new THREE.Mesh(
+      new THREE.CylinderGeometry(isWoman ? 0.155 : 0.185, isWoman ? 0.16 : 0.188, 0.045, 16),
+      leatherMat,
+    );
+    belt.position.y = 0.13;
+    torsoPivot.add(belt);
+    const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.048, 0.02), rustBladeMat);
+    buckle.position.set(0, 0.13, isWoman ? 0.162 : 0.19);
+    torsoPivot.add(buckle);
+
+    // Coat collar & buttons (or child backpack with straps)
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.026, 8, 14), coatMat);
     collar.rotation.x = Math.PI / 2;
     collar.position.y = 0.58;
     torsoPivot.add(collar);
     for (let b = 0; b < 3; b++) {
-      const btn = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.01, 8), voidMat);
+      const btn = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.01, 8), leatherMat);
       btn.rotation.x = Math.PI / 2;
-      btn.position.set(0, 0.18 + b * 0.13, isWoman ? 0.165 : 0.195);
+      btn.position.set(0, 0.02 + b * 0.14, isWoman ? 0.17 : 0.198);
       torsoPivot.add(btn);
     }
     if (isChild) {
-      const backpack = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.34, 0.16), voidMat);
+      const backpack = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.34, 0.16), leatherMat);
       backpack.position.set(0, 0.3, -0.21);
       torsoPivot.add(backpack);
     }
 
     // Neck & sculpted cranium
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.058, 0.1, 10), paleMat);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.058, 0.11, 10), paleMat);
     neck.position.y = 0.04;
     headPivot.add(neck);
 
-    const cranium = createLatheTorso(
-      [
-        [0.0, 0.06],
-        [0.095, 0.09],
-        [0.108, 0.16],
-        [0.092, 0.25],
-        [0.0, 0.275],
-      ],
-      paleMat,
-    );
-    headPivot.add(cranium);
-
-    // Nose bridge & ears for realistic human silhouette
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.048, 5), paleMat);
-    nose.rotation.x = Math.PI * 0.38;
-    nose.position.set(0, 0.145, 0.112);
-    headPivot.add(nose);
-
-    for (const sx of [-0.102, 0.102]) {
-      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 6), paleMat);
-      ear.scale.set(0.45, 1.1, 0.7);
-      ear.position.set(sx, 0.155, 0);
-      headPivot.add(ear);
-    }
-
-    const hair = createLatheTorso(
-      isWoman
-        ? [
-            [0.115, 0.08],
-            [0.122, 0.21],
-            [0.09, 0.275],
-            [0.0, 0.29],
-          ]
-        : [
-            [0.11, 0.15],
-            [0.115, 0.22],
-            [0.085, 0.275],
-            [0.0, 0.285],
-          ],
-      voidMat,
-    );
-    headPivot.add(hair);
-    if (isWoman) {
-      // Longer back hair cascade
-      const longHair = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.28, 0.08), voidMat);
-      longHair.position.set(0, 0.06, -0.09);
-      headPivot.add(longHair);
-    } else if (isChild) {
-      const beanie = new THREE.Mesh(new THREE.SphereGeometry(0.116, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52), coatMat);
-      beanie.position.set(0, 0.18, 0);
-      headPivot.add(beanie);
-    }
-
-    // Articulated Jaw (normal closed for humans, unhinges horribly for Mimics!)
-    jawPivot = new THREE.Group();
-    jawPivot.position.set(0, 0.09, 0.015);
-    const jawMesh = new THREE.Mesh(new THREE.BoxGeometry(0.112, 0.068, 0.105), paleMat);
-    jawMesh.position.set(0, -0.018, 0.028);
-    jawPivot.add(jawMesh);
+    const hairMaterial = isElder ? silverHairMat : voidMat;
 
     if (kind === 'niqobli_egizak') {
-      // Hidden dark mouth cavity + upper & lower jagged teeth!
-      const mouthVoid = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.12, 0.07), voidMat);
-      mouthVoid.position.set(0, 0.02, 0.052);
-      jawPivot.add(mouthVoid);
-      for (let t = -3; t <= 3; t++) {
-        const lowerTooth = new THREE.Mesh(new THREE.ConeGeometry(0.009, 0.036, 4), teethMat);
-        lowerTooth.position.set(t * 0.014, 0.02, 0.076);
-        jawPivot.add(lowerTooth);
+      // Split-face horror architecture: outer human mask halves swing open to expose bloody skull maw!
+      const innerGoreMat = new THREE.MeshStandardMaterial({
+        color: 0x5c0404,
+        roughness: 0.16,
+        metalness: 0.12,
+      });
+      disposables.push(innerGoreMat);
 
-        const upperTooth = new THREE.Mesh(new THREE.ConeGeometry(0.009, 0.036, 4), teethMat);
-        upperTooth.rotation.x = Math.PI;
-        upperTooth.position.set(t * 0.014, 0.115, 0.088);
-        headPivot.add(upperTooth);
+      const innerCore = new THREE.Mesh(new THREE.SphereGeometry(0.088, 10, 10), innerGoreMat);
+      innerCore.scale.set(0.9, 1.25, 0.9);
+      innerCore.position.set(0, 0.16, -0.01);
+      headPivot.add(innerCore);
+
+      const innerMouth = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.15, 0.08), voidMat);
+      innerMouth.position.set(0, 0.14, 0.045);
+      headPivot.add(innerMouth);
+
+      const redEyeMat = makeEyeMat(0xff1111, 4.6);
+      for (const sx of [-0.036, 0.036]) {
+        const innerEye = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 8), redEyeMat);
+        innerEye.position.set(sx, 0.19, 0.075);
+        headPivot.add(innerEye);
+      }
+
+      for (let t = -3; t <= 3; t++) {
+        const fangU = new THREE.Mesh(new THREE.ConeGeometry(0.009, 0.042, 4), teethMat);
+        fangU.rotation.x = Math.PI * 0.65;
+        fangU.position.set(t * 0.015, 0.185, 0.078);
+        const fangL = new THREE.Mesh(new THREE.ConeGeometry(0.009, 0.042, 4), teethMat);
+        fangL.rotation.x = Math.PI * 0.35;
+        fangL.position.set(t * 0.015, 0.095, 0.078);
+        headPivot.add(fangU, fangL);
+      }
+
+      const backCranium = new THREE.Mesh(
+        new THREE.SphereGeometry(0.108, 12, 10, 0, Math.PI, 0, Math.PI),
+        hairMaterial,
+      );
+      backCranium.rotation.y = Math.PI;
+      backCranium.scale.set(0.95, 1.15, 0.95);
+      backCranium.position.set(0, 0.165, -0.005);
+      headPivot.add(backCranium);
+
+      // Left & right hinged human face halves
+      splitFaceLeft = new THREE.Group();
+      splitFaceLeft.position.set(-0.085, 0.165, 0.02);
+      const halfGeoL = new THREE.SphereGeometry(0.105, 12, 10, Math.PI * 0.5, Math.PI * 0.52, 0, Math.PI);
+      const halfMaskL = new THREE.Mesh(halfGeoL, paleMat);
+      halfMaskL.scale.set(0.92, 1.14, 1.02);
+      halfMaskL.position.set(0.085, 0, -0.02);
+      const browL = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.012, 0.018), hairMaterial);
+      browL.position.set(0.05, 0.035, 0.076);
+      const scleraL = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8), shirtMat);
+      scleraL.position.set(0.05, 0.012, 0.074);
+      const pupilL = new THREE.Mesh(new THREE.SphereGeometry(0.008, 8, 8), voidMat);
+      pupilL.position.set(0.05, 0.012, 0.086);
+      splitFaceLeft.add(halfMaskL, browL, scleraL, pupilL);
+      headPivot.add(splitFaceLeft);
+
+      splitFaceRight = new THREE.Group();
+      splitFaceRight.position.set(0.085, 0.165, 0.02);
+      const halfGeoR = new THREE.SphereGeometry(0.105, 12, 10, 0, Math.PI * 0.52, 0, Math.PI);
+      const halfMaskR = new THREE.Mesh(halfGeoR, paleMat);
+      halfMaskR.scale.set(0.92, 1.14, 1.02);
+      halfMaskR.position.set(-0.085, 0, -0.02);
+      const browR = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.012, 0.018), hairMaterial);
+      browR.position.set(-0.05, 0.035, 0.076);
+      const scleraR = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8), shirtMat);
+      scleraR.position.set(-0.05, 0.012, 0.074);
+      const pupilR = new THREE.Mesh(new THREE.SphereGeometry(0.008, 8, 8), voidMat);
+      pupilR.position.set(-0.05, 0.012, 0.086);
+      splitFaceRight.add(halfMaskR, browR, scleraR, pupilR);
+      headPivot.add(splitFaceRight);
+
+      jawPivot = new THREE.Group();
+      jawPivot.position.set(0, 0.09, 0.015);
+      const jawMesh = new THREE.Mesh(new THREE.BoxGeometry(0.108, 0.064, 0.1), paleMat);
+      jawMesh.position.set(0, -0.018, 0.026);
+      jawPivot.add(jawMesh);
+      headPivot.add(jawPivot);
+    } else {
+      const cranium = createLatheTorso(
+        [
+          [0.0, 0.06],
+          [0.095, 0.09],
+          [0.108, 0.16],
+          [0.092, 0.25],
+          [0.0, 0.275],
+        ],
+        paleMat,
+      );
+      headPivot.add(cranium);
+
+      // Detailed human facial features: nose, eyebrows, lips, ears
+      const nose = new THREE.Mesh(new THREE.ConeGeometry(0.017, 0.048, 5), paleMat);
+      nose.rotation.x = Math.PI * 0.38;
+      nose.position.set(0, 0.148, 0.112);
+      headPivot.add(nose);
+
+      const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.012, 0.016), lipMat);
+      mouth.position.set(0, 0.112, 0.098);
+      headPivot.add(mouth);
+
+      for (const sx of [-0.036, 0.036]) {
+        const brow = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.01, 0.018), hairMaterial);
+        brow.position.set(sx, 0.192, 0.096);
+        headPivot.add(brow);
+      }
+
+      for (const sx of [-0.102, 0.102]) {
+        const ear = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 6), paleMat);
+        ear.scale.set(0.45, 1.1, 0.7);
+        ear.position.set(sx, 0.155, 0);
+        headPivot.add(ear);
+      }
+
+      const hair = createLatheTorso(
+        isWoman
+          ? [
+              [0.115, 0.08],
+              [0.122, 0.21],
+              [0.09, 0.275],
+              [0.0, 0.29],
+            ]
+          : [
+              [0.11, 0.15],
+              [0.115, 0.22],
+              [0.085, 0.275],
+              [0.0, 0.285],
+            ],
+        hairMaterial,
+      );
+      headPivot.add(hair);
+      if (isWoman) {
+        const longHair = new THREE.Mesh(new THREE.BoxGeometry(0.21, 0.28, 0.08), hairMaterial);
+        longHair.position.set(0, 0.06, -0.09);
+        headPivot.add(longHair);
+      } else if (isChild) {
+        const beanie = new THREE.Mesh(
+          new THREE.SphereGeometry(0.116, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
+          coatMat,
+        );
+        beanie.position.set(0, 0.18, 0);
+        headPivot.add(beanie);
+      } else if (isElder) {
+        // Fedora brim + crown + mustache + glasses
+        const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.19, 0.015, 16), leatherMat);
+        brim.position.set(0, 0.24, 0.01);
+        const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.12, 0.1, 14), leatherMat);
+        crown.position.set(0, 0.29, 0.005);
+        const mustache = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.018, 0.022), silverHairMat);
+        mustache.position.set(0, 0.124, 0.104);
+        headPivot.add(brim, crown, mustache);
+      }
+
+      jawPivot = new THREE.Group();
+      jawPivot.position.set(0, 0.09, 0.015);
+      const jawMesh = new THREE.Mesh(new THREE.BoxGeometry(0.105, 0.062, 0.1), paleMat);
+      jawMesh.position.set(0, -0.018, 0.024);
+      jawPivot.add(jawMesh);
+      headPivot.add(jawPivot);
+
+      const irisMat = makeEyeMat(0x1e293b, 0.12);
+      for (const sx of [-0.036, 0.036]) {
+        const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.017, 8, 8), shirtMat);
+        sclera.position.set(sx, 0.168, 0.092);
+        const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.009, 8, 8), irisMat);
+        pupil.position.set(sx, 0.168, 0.105);
+        headPivot.add(sclera, pupil);
       }
     }
-    headPivot.add(jawPivot);
 
-    // Realistic sclera + iris for human, switches to glowing crimson on morph!
-    const scleraMat = new THREE.MeshStandardMaterial({ color: 0xe7e5e4, roughness: 0.25 });
-    disposables.push(scleraMat);
-    const irisMat = makeEyeMat(isNaturalHuman ? 0x1e293b : 0x18181b, 0.12);
-    for (const sx of [-0.036, 0.036]) {
-      const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.017, 8, 8), scleraMat);
-      sclera.position.set(sx, 0.165, 0.092);
-      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.009, 8, 8), irisMat);
-      pupil.position.set(sx, 0.165, 0.105);
-      headPivot.add(sclera, pupil);
-    }
-
-    // Arms + Accessories (Briefcase / Woman Handbag / Child Toy) or hidden claws (Mimic)
-    const armX = isWoman ? 0.2 : 0.23;
+    // Arms + Detailed Fingered Hands + Personal Accessories
+    const armX = isWoman ? 0.2 : 0.235;
     leftArm.position.set(-armX, 0.54, 0);
     rightArm.position.set(armX, 0.54, 0);
     leftArm.add(createTubeLimb([[0, 0, 0], [-0.02, -0.26, 0.02], [-0.01, -0.52, 0.06]], isWoman ? 0.042 : 0.048, coatMat));
     rightArm.add(createTubeLimb([[0, 0, 0], [0.02, -0.26, 0.02], [0.01, -0.52, 0.06]], isWoman ? 0.042 : 0.048, coatMat));
 
-    const handL = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), paleMat);
-    handL.position.set(-0.01, -0.54, 0.06);
-    const handR = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), paleMat);
-    handR.position.set(0.01, -0.54, 0.06);
-    leftArm.add(handL);
-    rightArm.add(handR);
+    const addHumanHand = (armGroup: THREE.Group, hx: number) => {
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.072, 0.028), paleMat);
+      palm.position.set(hx, -0.55, 0.06);
+      armGroup.add(palm);
+      for (let f = -1.5; f <= 1.5; f++) {
+        const finger = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.007, 0.052, 6), paleMat);
+        finger.position.set(hx + f * 0.012, -0.605, 0.064);
+        armGroup.add(finger);
+      }
+    };
+    addHumanHand(leftArm, -0.01);
+    addHumanHand(rightArm, 0.01);
 
     if (kind === 'oddiy_yolovchi') {
-      const briefcase = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.25, 0.35), voidMat);
-      briefcase.position.set(0.03, -0.66, 0.05);
+      const briefcase = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.26, 0.36), leatherMat);
+      briefcase.position.set(0.03, -0.68, 0.05);
       rightArm.add(briefcase);
     } else if (kind === 'ayol_yolovchi') {
-      const purse = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.21, 0.24), voidMat);
-      purse.position.set(-0.03, -0.64, 0.05);
+      const purse = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.21, 0.24), leatherMat);
+      purse.position.set(-0.03, -0.66, 0.05);
       leftArm.add(purse);
     } else if (kind === 'bola_yolovchi') {
       const toy = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 8), rustBladeMat);
-      toy.position.set(0.02, -0.58, 0.08);
+      toy.position.set(0.02, -0.6, 0.08);
       rightArm.add(toy);
+    } else if (kind === 'keksa_yolovchi') {
+      const cane = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.011, 0.86, 8), leatherMat);
+      cane.position.set(0.02, -0.78, 0.12);
+      cane.rotation.x = 0.18;
+      rightArm.add(cane);
     } else {
-      // Hidden claws burst out when Mimic reveals its true nature!
+      // Hidden claws burst out when Mimic splits its face open!
       const clawL = createClawHand(skinMat, 1.55);
-      clawL.position.set(-0.01, -0.54, 0.06);
+      clawL.position.set(-0.01, -0.56, 0.06);
       clawL.visible = false;
       const clawR = createClawHand(skinMat, 1.55);
-      clawR.position.set(0.01, -0.54, 0.06);
+      clawR.position.set(0.01, -0.56, 0.06);
       clawR.visible = false;
       leftArm.add(clawL);
       rightArm.add(clawR);
@@ -651,6 +835,12 @@ export function createHorrorEntity(kind: EntityKind): EntityInstance {
     rightLeg.position.set(0.1, 0.94, 0);
     leftLeg.add(createTubeLimb([[0, 0, 0], [0, -0.46, 0], [0, -0.92, 0.02]], isWoman ? 0.054 : 0.062, voidMat));
     rightLeg.add(createTubeLimb([[0, 0, 0], [0, -0.46, 0], [0, -0.92, 0.02]], isWoman ? 0.054 : 0.062, voidMat));
+    const shoeL = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.06, 0.18), leatherMat);
+    shoeL.position.set(0, -0.92, 0.06);
+    const shoeR = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.06, 0.18), leatherMat);
+    shoeR.position.set(0, -0.92, 0.06);
+    leftLeg.add(shoeL);
+    rightLeg.add(shoeR);
     root.add(leftLeg, rightLeg);
   } else if (kind === 'soya_odam' || kind === 'qora_soya_tuman') {
     const bodyMat = kind === 'qora_soya_tuman' ? voidMat : skinMat;
@@ -1200,6 +1390,219 @@ export function createHorrorEntity(kind: EntityKind): EntityInstance {
     leftLeg.add(createTubeLimb([[0, 0, 0], [-0.04, -0.5, 0.06], [0, -1.02, 0.04]], 0.085, voidMat));
     rightLeg.add(createTubeLimb([[0, 0, 0], [0.04, -0.5, 0.02], [0, -1.02, 0]], 0.085, voidMat));
     root.add(leftLeg, rightLeg);
+  } else if (kind === 'motopila_qotil') {
+    // Chainsaw Butcher: Hulking iron-masked killer wielding a roaring motorized chainsaw!
+    const engineMat = new THREE.MeshStandardMaterial({
+      color: 0xb91c1c,
+      roughness: 0.35,
+      metalness: 0.55,
+    });
+    const ironMaskMat = new THREE.MeshStandardMaterial({
+      color: 0x3f3f46,
+      roughness: 0.42,
+      metalness: 0.88,
+    });
+    disposables.push(engineMat, ironMaskMat);
+
+    torsoPivot.position.y = 1.06;
+    const hulkTorso = createLatheTorso(
+      [
+        [0.01, -0.18],
+        [0.29, -0.12],
+        [0.26, 0.28],
+        [0.34, 0.62],
+        [0.16, 0.74],
+        [0.0, 0.76],
+      ],
+      coatMat,
+    );
+    torsoPivot.add(hulkTorso);
+
+    // Welded iron slaughter mask + glowing orange eye slits
+    headPivot.position.y = 0.75;
+    const maskHead = createLatheTorso(
+      [
+        [0.0, 0.02],
+        [0.11, 0.09],
+        [0.135, 0.22],
+        [0.11, 0.32],
+        [0.0, 0.35],
+      ],
+      ironMaskMat,
+    );
+    headPivot.add(maskHead);
+    const eyeMat = makeEyeMat(0xff5500, 4.4);
+    for (const sx of [-0.044, 0.044]) {
+      const slit = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.014, 0.03), eyeMat);
+      slit.position.set(sx, 0.2, 0.122);
+      headPivot.add(slit);
+    }
+    const grate = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.07, 0.03), voidMat);
+    grate.position.set(0, 0.1, 0.12);
+    headPivot.add(grate);
+
+    leftArm.position.set(-0.34, 0.6, 0);
+    rightArm.position.set(0.34, 0.6, 0);
+    leftArm.add(createTubeLimb([[0, 0, 0], [-0.06, -0.35, 0.12], [0.06, -0.58, 0.34]], 0.062, skinMat));
+    rightArm.add(createTubeLimb([[0, 0, 0], [0.06, -0.36, 0.08], [0.02, -0.62, 0.26]], 0.065, skinMat));
+
+    // Detailed 3D Chainsaw held forward in rightArm
+    const chainsawGroup = new THREE.Group();
+    chainsawGroup.position.set(-0.04, -0.62, 0.38);
+    const engineBlock = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.28), engineMat);
+    const handleTop = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.014, 6, 12, Math.PI), voidMat);
+    handleTop.position.set(0, 0.08, 0.04);
+    const sawBar = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.1, 0.72), rustBladeMat);
+    sawBar.position.set(0, -0.02, 0.48);
+    chainsawGroup.add(engineBlock, handleTop, sawBar);
+    for (let t = 0; t < 12; t++) {
+      const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.032, 4), teethMat);
+      tooth.position.set(0, t < 6 ? 0.035 : -0.075, 0.18 + (t % 6) * 0.11);
+      tooth.rotation.z = t < 6 ? 0 : Math.PI;
+      chainsawGroup.add(tooth);
+    }
+    rightArm.add(chainsawGroup);
+    extraParts.push(chainsawGroup);
+    torsoPivot.add(leftArm, rightArm);
+
+    leftLeg.position.set(-0.16, 1.06, 0);
+    rightLeg.position.set(0.16, 1.06, 0);
+    leftLeg.add(createTubeLimb([[0, 0, 0], [-0.03, -0.52, 0.04], [0, -1.06, 0.02]], 0.082, voidMat));
+    rightLeg.add(createTubeLimb([[0, 0, 0], [0.03, -0.52, 0.04], [0, -1.06, 0.02]], 0.082, voidMat));
+    root.add(leftLeg, rightLeg);
+  } else if (kind === 'devor_yirtqich') {
+    // Wall-Breacher Brute: massive concrete-armored colossus that smashes through corridor walls!
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: 0x3b3836,
+      roughness: 0.92,
+      metalness: 0.08,
+    });
+    disposables.push(rockMat);
+
+    torsoPivot.position.y = 1.12;
+    const bruteTorso = createLatheTorso(
+      [
+        [0.01, -0.06],
+        [0.24, 0.0],
+        [0.28, 0.35],
+        [0.39, 0.72],
+        [0.18, 0.85],
+        [0.0, 0.88],
+      ],
+      skinMat,
+    );
+    torsoPivot.add(bruteTorso);
+
+    // Jagged shoulder concrete/bone armor spikes
+    for (const sx of [-1, 1]) {
+      const armor = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18, 0), rockMat);
+      armor.position.set(sx * 0.36, 0.72, 0);
+      torsoPivot.add(armor);
+    }
+
+    headPivot.position.y = 0.84;
+    const bruteHead = new THREE.Mesh(new THREE.DodecahedronGeometry(0.15, 0), skinMat);
+    bruteHead.scale.set(1.1, 1.2, 1.05);
+    bruteHead.position.y = 0.14;
+    headPivot.add(bruteHead);
+    const eyeMat = makeEyeMat(0xfbbf24, 4.5);
+    for (const sx of [-0.055, 0.055]) {
+      const horn = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.24, 5), rockMat);
+      horn.position.set(sx * 1.9, 0.28, 0.02);
+      horn.rotation.z = sx > 0 ? -0.45 : 0.45;
+      horn.rotation.x = 0.35;
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8), eyeMat);
+      eye.position.set(sx, 0.17, 0.13);
+      headPivot.add(horn, eye);
+    }
+
+    jawPivot = new THREE.Group();
+    jawPivot.position.set(0, 0.06, 0.04);
+    const jawM = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.07, 0.12), skinMat);
+    jawM.position.set(0, -0.02, 0.05);
+    jawPivot.add(jawM);
+    headPivot.add(jawPivot);
+
+    leftArm.position.set(-0.4, 0.68, 0);
+    rightArm.position.set(0.4, 0.68, 0);
+    leftArm.add(createTubeLimb([[0, 0, 0], [-0.08, -0.42, 0.08], [-0.04, -0.86, 0.16]], 0.085, skinMat));
+    rightArm.add(createTubeLimb([[0, 0, 0], [0.08, -0.42, 0.08], [0.04, -0.86, 0.16]], 0.085, skinMat));
+    const fistL = new THREE.Mesh(new THREE.DodecahedronGeometry(0.12, 0), rockMat);
+    fistL.position.set(-0.04, -0.9, 0.18);
+    const fistR = new THREE.Mesh(new THREE.DodecahedronGeometry(0.12, 0), rockMat);
+    fistR.position.set(0.04, -0.9, 0.18);
+    leftArm.add(fistL);
+    rightArm.add(fistR);
+    torsoPivot.add(leftArm, rightArm);
+
+    leftLeg.position.set(-0.18, 1.12, 0);
+    rightLeg.position.set(0.18, 1.12, 0);
+    leftLeg.add(createTubeLimb([[0, 0, 0], [-0.04, -0.56, 0.04], [0, -1.12, 0]], 0.095, rockMat));
+    rightLeg.add(createTubeLimb([[0, 0, 0], [0.04, -0.56, 0.04], [0, -1.12, 0]], 0.095, rockMat));
+    root.add(leftLeg, rightLeg);
+  } else if (kind === 'uydan_chiquvchi') {
+    // Side-Room Ambusher: gaunt hunched predator with 3 pale eyes & scythe elbows bursting out of apartment doors!
+    torsoPivot.position.y = 0.88;
+    const gauntTorso = createLatheTorso(
+      [
+        [0.01, -0.05],
+        [0.12, 0.0],
+        [0.1, 0.3],
+        [0.19, 0.62],
+        [0.08, 0.72],
+        [0.0, 0.74],
+      ],
+      skinMat,
+    );
+    torsoPivot.add(gauntTorso);
+    headPivot.position.y = 0.72;
+    const gauntHead = createLatheTorso(
+      [
+        [0.0, 0.02],
+        [0.085, 0.08],
+        [0.11, 0.2],
+        [0.085, 0.3],
+        [0.0, 0.33],
+      ],
+      paleMat,
+    );
+    headPivot.add(gauntHead);
+    const eyeMat = makeEyeMat(0xe2e8f0, 4.4);
+    for (const [ex, ey] of [
+      [-0.042, 0.19],
+      [0.042, 0.19],
+      [0, 0.24],
+    ]) {
+      const sock = new THREE.Mesh(new THREE.SphereGeometry(0.024, 7, 7), voidMat);
+      sock.position.set(ex, ey, 0.092);
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.01, 7, 7), eyeMat);
+      eye.position.set(ex, ey, 0.114);
+      headPivot.add(sock, eye);
+    }
+    jawPivot = new THREE.Group();
+    jawPivot.position.set(0, 0.08, 0.02);
+    const jM = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.075, 0.11), paleMat);
+    jM.position.set(0, -0.025, 0.035);
+    jawPivot.add(jM);
+    headPivot.add(jawPivot);
+
+    leftArm.position.set(-0.22, 0.6, 0);
+    rightArm.position.set(0.22, 0.6, 0);
+    leftArm.add(createTubeLimb([[0, 0, 0], [-0.08, -0.38, 0.12], [-0.03, -0.82, 0.25]], 0.036, skinMat));
+    rightArm.add(createTubeLimb([[0, 0, 0], [0.08, -0.38, 0.12], [0.03, -0.82, 0.25]], 0.036, skinMat));
+    const clawL = createClawHand(skinMat, 1.75);
+    clawL.position.set(-0.03, -0.84, 0.25);
+    const clawR = createClawHand(skinMat, 1.75);
+    clawR.position.set(0.03, -0.84, 0.25);
+    leftArm.add(clawL);
+    rightArm.add(clawR);
+    torsoPivot.add(leftArm, rightArm);
+
+    leftLeg.position.set(-0.12, 0.88, 0);
+    rightLeg.position.set(0.12, 0.88, 0);
+    leftLeg.add(createTubeLimb([[0, 0, 0], [-0.03, -0.44, 0.1], [0, -0.88, -0.02]], 0.044, skinMat));
+    rightLeg.add(createTubeLimb([[0, 0, 0], [0.03, -0.44, 0.1], [0, -0.88, -0.02]], 0.044, skinMat));
+    root.add(leftLeg, rightLeg);
   } else {
     const isShroud = kind === 'qichqiruvchi_ayol' || kind === 'oyna_arvohi';
     const torso = createLatheTorso(
@@ -1347,6 +1750,8 @@ export function createHorrorEntity(kind: EntityKind): EntityInstance {
     root,
     headPivot,
     jawPivot,
+    splitFaceLeft,
+    splitFaceRight,
     torsoPivot,
     leftArm,
     rightArm,
@@ -1369,6 +1774,8 @@ export function createHorrorEntity(kind: EntityKind): EntityInstance {
     soundCooldown: 0,
     emotionState: 'none',
     emotionTimer: 0,
+    jamPart: 'arm',
+    severedPart: 'none',
 
     update(dt, elapsed, playerLookingAtMe, alarmActive) {
       inst.phaseTime += dt;
@@ -1486,22 +1893,25 @@ export function createHorrorEntity(kind: EntityKind): EntityInstance {
         inst.leftArm.rotation.x = -Math.sin(t * 7) * 0.25;
         inst.rightArm.rotation.x = Math.sin(t * 7) * 0.25;
       } else if (inst.aiState === 'approach_disguised') {
-        // Mimic walks at convincing human pace toward the elevator, with uncanny subtle twitches!
-        const hurriedBoost = inst.emotionState === 'hurried' ? 1.5 : 1.0;
-        const walkSpd = Math.min(1.8, 1.15 * inst.speed * hurriedBoost);
-        inst.root.position.z = Math.min(-0.85, inst.root.position.z + walkSpd * dt);
+        // Mimic walks at convincing human pace toward the elevator, then splits its face open near the doorway!
+        const hurriedBoost = inst.emotionState === 'hurried' ? 1.55 : 1.0;
+        const walkSpd = Math.min(1.9, 1.25 * inst.speed * hurriedBoost);
+        inst.root.position.z = Math.min(-1.0, inst.root.position.z + walkSpd * dt);
         inst.root.position.x = THREE.MathUtils.lerp(inst.root.position.x, 0, Math.min(1, dt * 2));
         inst.leftLeg.rotation.x = Math.sin(t * 6.2 * hurriedBoost) * 0.34;
         inst.rightLeg.rotation.x = -Math.sin(t * 6.2 * hurriedBoost) * 0.34;
         inst.leftArm.rotation.x = -Math.sin(t * 6.2 * hurriedBoost) * 0.22;
         inst.rightArm.rotation.x = Math.sin(t * 6.2 * hurriedBoost) * 0.22;
-        // Uncanny tell: sudden 35-degree head snap twitch (stronger when player gestures at it!)
+        // Uncanny tell: sudden 35-degree head snap twitch + face splitting open right at threshold!
         const pulse = Math.sin(t * 4.5);
         const snapAmp = inst.emotionState !== 'none' ? 0.85 : 0.58;
         inst.headPivot.rotation.z =
           pulse > (inst.emotionState !== 'none' ? 0.65 : 0.92)
             ? snapAmp * Math.sin(t * 42)
             : Math.sin(t * 1.1) * 0.04;
+        if (inst.root.position.z >= -2.18) {
+          inst.aiState = 'morph_reveal';
+        }
       } else if (inst.aiState === 'pace') {
         inst.root.position.x = Math.sin(t * 0.45) * 0.45;
         inst.torsoPivot.rotation.y = Math.cos(t * 0.45) * 0.25;
@@ -1537,14 +1947,34 @@ export function createHorrorEntity(kind: EntityKind): EntityInstance {
         inst.torsoPivot.rotation.x = 0.28;
         if (inst.jawPivot) inst.jawPivot.rotation.x = 0.55 + Math.sin(t * 28) * 0.15;
       } else if (inst.aiState === 'door_jam') {
-        inst.root.position.z = -1.35;
-        inst.leftArm.rotation.x = -1.35 + Math.sin(t * 14) * 0.12;
-        inst.rightArm.rotation.x = -1.35 - Math.sin(t * 14) * 0.12;
-        inst.headPivot.rotation.y = Math.sin(t * 19) * 0.2;
-        if (inst.jawPivot) inst.jawPivot.rotation.x = 0.65;
+        inst.root.position.x = THREE.MathUtils.lerp(inst.root.position.x, 0, Math.min(1, dt * 8));
+        if (inst.jamPart === 'head') {
+          // Monster jams its neck & head directly between the steel elevator doors!
+          inst.root.position.z = -1.22;
+          inst.torsoPivot.rotation.x = 0.56 + Math.sin(t * 16) * 0.06;
+          inst.headPivot.rotation.x = -0.34;
+          inst.headPivot.rotation.y = Math.sin(t * 22) * 0.24;
+          inst.leftArm.rotation.x = -1.1;
+          inst.rightArm.rotation.x = -1.1;
+          if (inst.jawPivot) inst.jawPivot.rotation.x = 0.72 + Math.sin(t * 28) * 0.2;
+        } else {
+          // Monster shoves its clawed right arm/hand right through the doorway slit!
+          inst.root.position.z = -1.32;
+          inst.torsoPivot.rotation.x = 0.16;
+          inst.torsoPivot.rotation.y = -0.25;
+          inst.rightArm.rotation.x = -1.58 + Math.sin(t * 18) * 0.14;
+          inst.rightArm.rotation.z = -0.22;
+          inst.leftArm.rotation.x = -0.75 + Math.sin(t * 14) * 0.1;
+          inst.headPivot.rotation.y = Math.sin(t * 19) * 0.2;
+          if (inst.jawPivot) inst.jawPivot.rotation.x = 0.65;
+        }
       } else if (inst.aiState === 'morph_reveal') {
         inst.morphed = true;
         for (const c of inst.hiddenClaws) c.visible = true;
+        if (inst.splitFaceLeft && inst.splitFaceRight) {
+          inst.splitFaceLeft.rotation.y = THREE.MathUtils.lerp(inst.splitFaceLeft.rotation.y, -1.25, Math.min(1, dt * 12));
+          inst.splitFaceRight.rotation.y = THREE.MathUtils.lerp(inst.splitFaceRight.rotation.y, 1.25, Math.min(1, dt * 12));
+        }
         if (inst.jawPivot) {
           inst.jawPivot.position.y = THREE.MathUtils.lerp(inst.jawPivot.position.y, -0.14, Math.min(1, dt * 14));
           inst.jawPivot.rotation.x = 0.75 + Math.sin(t * 32) * 0.1;
@@ -1558,6 +1988,25 @@ export function createHorrorEntity(kind: EntityKind): EntityInstance {
         inst.leftArm.rotation.x = -1.1 + Math.sin(t * 16) * 0.3;
         inst.rightArm.rotation.x = -1.1 - Math.sin(t * 16) * 0.3;
         inst.root.position.z = Math.min(-1.42, inst.root.position.z + 3.8 * dt);
+      } else if (inst.aiState === 'side_ambush') {
+        // Bursts out from side apartment room or smashed corridor wall & sprints straight into center corridor!
+        inst.root.position.x = THREE.MathUtils.lerp(inst.root.position.x, 0, Math.min(1, dt * 4.5));
+        const rushSpd = inst.speed * 3.8;
+        inst.root.position.z = Math.min(inst.targetZ, inst.root.position.z + rushSpd * dt);
+        inst.leftLeg.rotation.x = Math.sin(t * 15) * 0.72;
+        inst.rightLeg.rotation.x = -Math.sin(t * 15) * 0.72;
+        inst.leftArm.rotation.x = -1.2 + Math.sin(t * 15) * 0.4;
+        inst.rightArm.rotation.x = -1.2 - Math.sin(t * 15) * 0.4;
+        inst.torsoPivot.rotation.x = 0.28;
+        if (inst.jawPivot) inst.jawPivot.rotation.x = 0.68 + Math.sin(t * 24) * 0.16;
+      } else if (inst.aiState === 'chainsaw_saw') {
+        // Pressing roaring chainsaw straight through the steel elevator doors!
+        inst.root.position.x = THREE.MathUtils.lerp(inst.root.position.x, 0, Math.min(1, dt * 8));
+        inst.root.position.z = THREE.MathUtils.lerp(inst.root.position.z, -1.52, Math.min(1, dt * 8));
+        inst.torsoPivot.rotation.x = 0.22 + Math.sin(t * 42) * 0.04;
+        inst.rightArm.rotation.x = -1.35 + Math.sin(t * 52) * 0.06;
+        inst.leftArm.rotation.x = -1.1 + Math.cos(t * 46) * 0.06;
+        inst.headPivot.rotation.z = Math.sin(t * 24) * 0.14;
       } else if (inst.aiState === 'blink_lunge') {
         // Suyak Yirtqich: still twitching stance, then sudden blink-warps forward every ~1.25s!
         const cycle = inst.phaseTime % 1.25;
@@ -1625,6 +2074,9 @@ export function createHorrorEntity(kind: EntityKind): EntityInstance {
         }
       } else if (inst.kind === 'qonli_qoshtirnoq' && inst.extraParts[0]) {
         inst.extraParts[0].rotation.y = Math.sin(t * 3.8) * 0.28;
+      } else if (inst.kind === 'motopila_qotil' && inst.extraParts[0]) {
+        inst.extraParts[0].position.x = -0.04 + Math.sin(t * 56) * 0.008;
+        inst.extraParts[0].position.y = -0.62 + Math.cos(t * 48) * 0.008;
       }
     },
 

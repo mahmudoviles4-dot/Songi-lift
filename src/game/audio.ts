@@ -360,6 +360,233 @@ export class HorrorAudioEngine {
     osc.stop(now + 0.38);
   }
 
+  public playSeverCrunchAndSplat() {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // 1. Heavy hydraulic steel door guillotine slam
+    const slam = ctx.createOscillator();
+    slam.type = 'triangle';
+    slam.frequency.setValueAtTime(140, now);
+    slam.frequency.exponentialRampToValueAtTime(24, now + 0.42);
+    const slamG = ctx.createGain();
+    slamG.gain.setValueAtTime(0.85, now);
+    slamG.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    slam.connect(slamG);
+    slamG.connect(this.sfxGain);
+    slam.start(now);
+    slam.stop(now + 0.48);
+
+    // 2. Bone/cartilage snap & wet flesh tear
+    for (let i = 0; i < 3; i++) {
+      const t = now + i * 0.045;
+      const crackSrc = ctx.createBufferSource();
+      crackSrc.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1850 - i * 320, t);
+      bp.Q.value = 2.4;
+      const cg = ctx.createGain();
+      cg.gain.setValueAtTime(0.75, t);
+      cg.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+      crackSrc.connect(bp);
+      bp.connect(cg);
+      cg.connect(this.sfxGain);
+      crackSrc.start(t);
+      crackSrc.stop(t + 0.1);
+    }
+
+    // 3. Arterial blood splatter spray hitting camera lens
+    const spraySrc = ctx.createBufferSource();
+    spraySrc.buffer = this.noiseBuffer;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'bandpass';
+    lp.frequency.setValueAtTime(950, now + 0.05);
+    lp.frequency.exponentialRampToValueAtTime(340, now + 0.55);
+    lp.Q.value = 1.1;
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.001, now);
+    sg.gain.linearRampToValueAtTime(0.68, now + 0.07);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+    spraySrc.connect(lp);
+    lp.connect(sg);
+    sg.connect(this.sfxGain);
+    spraySrc.start(now + 0.03);
+    spraySrc.stop(now + 0.65);
+
+    // 4. Choked monster agony screech
+    const shriek = ctx.createOscillator();
+    shriek.type = 'sawtooth';
+    shriek.frequency.setValueAtTime(460, now + 0.04);
+    shriek.frequency.exponentialRampToValueAtTime(135, now + 0.65);
+    const shg = ctx.createGain();
+    shg.gain.setValueAtTime(0.32, now + 0.04);
+    shg.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+    shriek.connect(shg);
+    shg.connect(this.sfxGain);
+    shriek.start(now + 0.04);
+    shriek.stop(now + 0.72);
+  }
+
+  public playChainsawRoar(duration = 0.95) {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // Two-stroke roaring engine + metallic biting chain teeth
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(92, now);
+    osc.frequency.linearRampToValueAtTime(168, now + duration * 0.25);
+    osc.frequency.linearRampToValueAtTime(135, now + duration * 0.7);
+    osc.frequency.exponentialRampToValueAtTime(68, now + duration);
+
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = makeDistortionCurve(18);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 620;
+    bp.Q.value = 1.8;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.01, now);
+    g.gain.linearRampToValueAtTime(0.42, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    osc.connect(shaper);
+    shaper.connect(bp);
+    bp.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + duration + 0.05);
+
+    // High-frequency steel-cutting screech on elevator door
+    const grindSrc = ctx.createBufferSource();
+    grindSrc.buffer = this.noiseBuffer;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'bandpass';
+    hp.frequency.setValueAtTime(2400, now);
+    hp.Q.value = 2.6;
+    const gg = ctx.createGain();
+    gg.gain.setValueAtTime(0.01, now);
+    gg.gain.linearRampToValueAtTime(0.32, now + 0.1);
+    gg.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    grindSrc.connect(hp);
+    hp.connect(gg);
+    gg.connect(this.sfxGain);
+    grindSrc.start(now);
+    grindSrc.stop(now + duration + 0.05);
+  }
+
+  public playWallSmash() {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // Massive wall explosion sub-boom
+    const boom = ctx.createOscillator();
+    boom.type = 'sine';
+    boom.frequency.setValueAtTime(98, now);
+    boom.frequency.exponentialRampToValueAtTime(20, now + 0.65);
+    const bg = ctx.createGain();
+    bg.gain.setValueAtTime(0.95, now);
+    bg.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
+    boom.connect(bg);
+    bg.connect(this.sfxGain);
+    boom.start(now);
+    boom.stop(now + 0.75);
+
+    // Concrete fracture + tumbling rubble bursts
+    for (let i = 0; i < 4; i++) {
+      const t = now + i * 0.11;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(950 - i * 180, t);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.7 - i * 0.12, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+      src.connect(lp);
+      lp.connect(g);
+      g.connect(this.sfxGain);
+      src.start(t);
+      src.stop(t + 0.28);
+    }
+  }
+
+  public playDoorBurst() {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const thump = ctx.createOscillator();
+    thump.type = 'triangle';
+    thump.frequency.setValueAtTime(165, now);
+    thump.frequency.exponentialRampToValueAtTime(38, now + 0.22);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.72, now);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    thump.connect(tg);
+    tg.connect(this.sfxGain);
+    thump.start(now);
+    thump.stop(now + 0.28);
+
+    const crack = ctx.createBufferSource();
+    crack.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1150;
+    bp.Q.value = 1.6;
+    const cg = ctx.createGain();
+    cg.gain.setValueAtTime(0.58, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    crack.connect(bp);
+    bp.connect(cg);
+    cg.connect(this.sfxGain);
+    crack.start(now);
+    crack.stop(now + 0.2);
+  }
+
+  public playThrowWhoosh() {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(420, now);
+    bp.frequency.exponentialRampToValueAtTime(1180, now + 0.14);
+    bp.Q.value = 1.8;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.32, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.sfxGain);
+    src.start(now);
+    src.stop(now + 0.22);
+  }
+
+  public playFleshImpact() {
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const thud = ctx.createOscillator();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(135, now);
+    thud.frequency.exponentialRampToValueAtTime(34, now + 0.18);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.65, now);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    thud.connect(tg);
+    tg.connect(this.sfxGain);
+    thud.start(now);
+    thud.stop(now + 0.22);
+  }
+
   public playButtonClick() {
     if (!this.ctx || !this.sfxGain) return;
     const ctx = this.ctx;
@@ -621,6 +848,25 @@ export class HorrorAudioEngine {
         src.start(t);
         src.stop(t + 0.06);
       }
+    } else if (style === 'chainsaw') {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(115, now);
+      osc.frequency.linearRampToValueAtTime(155, now + 0.25);
+      osc.frequency.linearRampToValueAtTime(98, now + 0.75);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 460;
+      bp.Q.value = 2.1;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.01, now);
+      g.gain.linearRampToValueAtTime(0.42, now + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.8);
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(panner);
+      osc.start(now);
+      osc.stop(now + 0.85);
     }
   }
 

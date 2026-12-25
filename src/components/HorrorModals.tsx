@@ -32,22 +32,22 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
             </h3>
             <ul className="space-y-1.5 list-disc pl-5 text-zinc-300">
               <li>
-                Siz eski zanglagan lift ichidasiz. Har bir qavatda eshik ochiladi va uzun qorong‘i yo‘lak ko‘rinadi.
+                Siz 50-qavatdan 1-qavatga tushayotgan eski zanglagan lift ichidasiz. Har bir qavatda eshik ochilib uzun qorong‘i yo‘lak ko‘rinadi.
               </li>
               <li>
-                <strong className="text-emerald-400">Xavfsiz qavat:</strong> Yo‘lak bo‘sh va normal bo‘lsa yoki oddiy yo‘lovchi (erkak, ayol yoki kichkina bola) liftga chiqayotgan bo‘lsa — <strong className="text-zinc-100">KEYINGI ▲</strong> tugmasini bosing. Chiqqan yo‘lovchilar oxirgi 50-qavatgacha siz bilan birga qoladi!
+                <strong className="text-emerald-400">Xavfsiz qavat va Quvilgan yo‘lovchilar:</strong> Yo‘lak xavfsiz bo‘lsa yoki oddiy yo‘lovchi (erkak, ayol, bola, keksa) liftga kirib olsa — <strong className="text-zinc-100">PASTGA ▼</strong> tugmasini bosing. Orqasidan mahluq quvib kelayotgan odam ham tezroq kirishga harakat qiladi — u kirgach darhol <strong className="text-zinc-100">YOPISH</strong>ni bosing!
               </li>
               <li>
-                <strong className="text-red-400">Odam orqasidagi pistirma:</strong> Ba’zan oddiy erkak, ayol yoki bola yo‘lovchi oldinda yurib kelayotganda, <strong className="text-red-300">uning orqasidan qorong‘i yo‘lakda mahluq kelayotgan bo‘ladi</strong>! Shoshilmang — doimo yo‘lakning orqa tomonini diqqat bilan tekshiring va xavf bo‘lsa eshikni darhol <strong className="text-zinc-100">YOPISH</strong> tugmasi bilan yoping!
+                <strong className="text-red-400">Kutilmagan hujumlar va Yuz ochilishi:</strong> Ba’zan odam ko‘rinishidagi niqobli mahluq lift oldiga kelib yuzini ikkiga yorib ochadi; ayrim mahluqlar esa yo‘lak eshiklaridan, devorni buzib tushib yoki motopila bilan lift eshigini teshib hujum qiladi!
               </li>
               <li>
-                <strong className="text-red-400">Xavfli qavat va Qattiq qiyinlik:</strong> Sizda faqat <strong className="text-red-300">2 ta himoya</strong> bor. Mahluq, g‘alati anomaliya, qonli pol, teskari chiroq yoki oynadagi arvoh ko‘rinsa — darhol <strong className="text-zinc-100">YOPISH</strong> tugmasini bosing!
+                <strong className="text-red-400">Qisib uzish va Otish:</strong> Mahluq eshikka qo‘li yoki boshini tiqib olsa — <strong className="text-zinc-100">YOPISH [2]</strong> tugmasini bosib uzib tashlang. Lift ichiga tushgan uzilgan qismni <strong className="text-amber-300">[G]</strong> bilan olib mahluqlarga otib haydashingiz mumkin!
               </li>
               <li>
-                <strong className="text-amber-400">Favqulodda Signal (🔔):</strong> Yaqinlashayotgan mahluqlarni qo‘rqitib to‘xtatadi, niqoblangan mimiklarni fosh qiladi va lift ichidagi arvohni haydaydi.
+                <strong className="text-amber-400">Favqulodda Signal (🔔):</strong> Yaqinlashayotgan va eshikni motopila bilan teshayotgan mahluqlarni qo‘rqitadi, niqoblangan mimiklarni fosh qiladi.
               </li>
               <li>
-                <strong className="text-zinc-100">50 ta asosiy qavat</strong>ni tirik o‘tsangiz g‘alaba qozonasiz va <strong className="text-red-400">Cheksiz Rejim (Endless Mode)</strong> ochiladi.
+                <strong className="text-zinc-100">50-qavatdan 1-qavatgacha</strong> tirik tushsangiz g‘alaba qozonasiz va <strong className="text-red-400">Cheksiz Rejim (Endless Mode)</strong> ochiladi.
               </li>
             </ul>
           </div>
@@ -63,15 +63,15 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
                 <div>Sichqoncha — Kamera aylantirish</div>
                 <div>E / Bosish — Tugmalarni ishlatish</div>
                 <div>1 / 2 / 3 / 4 — Tezkor lift tugmalari</div>
-                <div>Q — Qo‘l silkitish («Tezroq kel!»)</div>
-                <div>R — Ko‘rsatish («Mahluq!»)</div>
+                <div>G — Uzilgan qismni olish / otish</div>
+                <div>Q / R — Qo‘l silkitish / Mahluqni ko‘rsatish</div>
                 <div>F — Fonar · ESC — Pauza</div>
               </div>
               <div className="p-3 bg-zinc-900/70 border border-zinc-800">
                 <div className="text-zinc-200 font-semibold mb-1">TELEFON</div>
                 <div>Chap joystick — Yurish</div>
                 <div>O‘ng ekran — Kamerani burish</div>
-                <div>Pastki tugmalar — Eshik, Signal va Emotsiyalar</div>
+                <div>Pastki tugmalar — Eshik, Signal va Olish/Otish</div>
                 <div>To‘liq ekran — Landscape tavsiya</div>
               </div>
             </div>
@@ -80,7 +80,7 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
           <div className="space-y-3">
             <h3 className="text-base font-semibold text-zinc-100 flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 text-red-500" />
-              Qavatlardagi 19 xil Obyekt va Mahluq
+              Qavatlardagi {entities.length} xil Obyekt va Mahluq
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {entities.map(([key, info]) => (
@@ -319,10 +319,10 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose }) => {
             SO‘NGGI LIFT — Birinchi Shaxs 3D Psixologik Horror
           </p>
           <p>
-            To‘liq brauzerda ishlaydigan WebGL PBR grafika, dinamik soyalar, aks ettiruvchi nam pol va oyna, 19 xil original 3D obyekt va mahluqlar hamda 3D Spatial Audio tizimi bilan yaratilgan.
+            To‘liq brauzerda ishlaydigan WebGL PBR grafika, dinamik soyalar, aks ettiruvchi nam pol va oyna, 23 xil original 3D obyekt va mahluqlar hamda 3D Spatial Audio tizimi bilan yaratilgan.
           </p>
           <p className="text-xs text-zinc-400 font-mono-hud">
-            50 ta asosiy qavat · Endless Mode · Oflayn ishlaydi · Kompyuter va Android telefonlar (Landscape) uchun moslashtirilgan
+            50 → 1 qavat · Endless Mode · Oflayn ishlaydi · Kompyuter va Android telefonlar (Landscape) uchun moslashtirilgan
           </p>
         </div>
         <div className="px-6 py-4 border-t border-zinc-800 flex justify-end">

@@ -5,9 +5,13 @@ const HUMAN_PASSENGERS: EntityKind[] = [
   'oddiy_yolovchi',
   'ayol_yolovchi',
   'bola_yolovchi',
+  'keksa_yolovchi',
 ];
 
 const ALL_MONSTERS: EntityKind[] = [
+  'motopila_qotil',
+  'devor_yirtqich',
+  'uydan_chiquvchi',
   'niqobli_egizak',
   'suyak_yirtqich',
   'shift_parazit',
@@ -27,6 +31,8 @@ const ALL_MONSTERS: EntityKind[] = [
 ];
 
 const AMBUSH_CAPABLE_MONSTERS: EntityKind[] = [
+  'motopila_qotil',
+  'uydan_chiquvchi',
   'suyak_yirtqich',
   'shift_parazit',
   'qonli_qoshtirnoq',
@@ -36,7 +42,15 @@ const AMBUSH_CAPABLE_MONSTERS: EntityKind[] = [
   'qonli_shifokor',
   'eshik_qoli',
   'qora_soya_tuman',
-  'yuzsiz_kuzatuvchi',
+];
+
+const SIDE_SWARM_MONSTERS: EntityKind[] = [
+  'uydan_chiquvchi',
+  'emaklovchi',
+  'soya_odam',
+  'suyak_yirtqich',
+  'eshik_qoli',
+  'qonli_qoshtirnoq',
 ];
 
 const ANOMALIES: AnomalyKind[] = [
@@ -58,6 +72,9 @@ const JUMPSCARES: JumpscareKind[] = [
   'skull_lunge',
   'ceiling_drop',
   'cleaver_ambush',
+  'chainsaw_breach',
+  'wall_smash',
+  'side_door_ambush',
 ];
 
 export class ScenarioDirector {
@@ -66,9 +83,9 @@ export class ScenarioDirector {
   private lastMonster: EntityKind | null = null;
   private lastJumpscare: JumpscareKind | null = null;
 
-  private pickMonster(floor: number): EntityKind {
-    // Progressive unlock across floors 1..50 (new terrors available right away from floor 2+)
-    const unlockedCount = Math.min(ALL_MONSTERS.length, 7 + Math.floor(floor * 0.45));
+  private pickMonster(level: number): EntityKind {
+    // Progressive unlock across levels 1..50 (new monsters available immediately from level 2+)
+    const unlockedCount = Math.min(ALL_MONSTERS.length, 9 + Math.floor(level * 0.45));
     const pool = ALL_MONSTERS.slice(0, unlockedCount);
 
     if (this.monsterBag.length === 0) {
@@ -97,59 +114,87 @@ export class ScenarioDirector {
     return j;
   }
 
-  public generateFloor(floor: number, allowPassenger = true): FloorScenario {
+  public generateFloor(floor: number, level: number, allowPassenger = true): FloorScenario {
     const theme: FloorScenario['corridorTheme'] =
-      floor <= 12 ? 'rust' : floor <= 25 ? 'morgue' : floor <= 38 ? 'asylum' : 'abyss';
+      level <= 12 ? 'rust' : level <= 25 ? 'morgue' : level <= 38 ? 'asylum' : 'abyss';
 
-    // Harder survival curve: Floor 1 introduces safe passenger boarding, Floor 2+ escalates rapidly!
-    const dangerChance = Math.min(0.86, 0.58 + floor * 0.007);
-    const isDangerous = floor === 1 ? false : Math.random() < dangerChance;
+    // Floor 50 (level 1) opens safely with a passenger; descending deeper escalates sharply!
+    const dangerChance = Math.min(0.9, 0.64 + level * 0.006);
+    const isDangerous = level <= 1 ? false : Math.random() < dangerChance;
 
     if (!isDangerous) {
-      const hasNormalHuman = allowPassenger && (floor === 1 ? true : Math.random() < 0.78);
+      const hasNormalHuman = allowPassenger && (level <= 1 ? true : Math.random() < 0.84);
       const pickedHuman = hasNormalHuman
         ? HUMAN_PASSENGERS[Math.floor(Math.random() * HUMAN_PASSENGERS.length)]
         : null;
       return {
         floor,
+        level,
         isDangerous: false,
         entityKind: pickedHuman,
+        breachEvent: 'none',
         anomaly: 'none',
         corridorTheme: theme,
         description: pickedHuman
           ? `${ENTITY_CATALOG[pickedHuman].name} liftga chiqmoqda.`
           : 'Yo‘lak bo‘sh va tinch ko‘rinmoqda.',
-        threatHint: 'Xavf sezilmasa — KEYINGI QAVAT tugmasini bosing.',
+        threatHint: 'Xavf sezilmasa — PASTGA ▼ tugmasini bosing.',
       };
     }
 
-    // Ambush behind human! A man, woman, or small child walks up while a monster lurks right behind them!
-    const ambushBehindHuman = floor >= 2 && Math.random() < 0.4;
+    const ambushBehindHuman = level >= 2 && Math.random() < 0.36;
     const entityKind = ambushBehindHuman
       ? AMBUSH_CAPABLE_MONSTERS[Math.floor(Math.random() * AMBUSH_CAPABLE_MONSTERS.length)]
-      : this.pickMonster(floor);
+      : this.pickMonster(level);
+
     const decoyHumanKind = ambushBehindHuman
       ? HUMAN_PASSENGERS[Math.floor(Math.random() * HUMAN_PASSENGERS.length)]
       : undefined;
 
-    const useAnomaly = !ambushBehindHuman && floor >= 2 && Math.random() < Math.min(0.72, 0.38 + floor * 0.008);
+    // Determine dramatic breach event (wall smash, apartment door burst, or chainsaw door breach)
+    let breachEvent: FloorScenario['breachEvent'] = 'none';
+    if (entityKind === 'motopila_qotil') {
+      breachEvent = 'chainsaw_door';
+    } else if (entityKind === 'devor_yirtqich') {
+      breachEvent = 'wall_smash';
+    } else if (entityKind === 'uydan_chiquvchi' || (!ambushBehindHuman && level >= 2 && Math.random() < 0.35)) {
+      breachEvent = 'side_doors';
+    } else if (!ambushBehindHuman && level >= 3 && Math.random() < 0.25) {
+      breachEvent = 'wall_smash';
+    }
+
+    // Spawn 1-2 extra flanking monsters on harder floors so multiple monsters attack together!
+    const extraMonsters: EntityKind[] = [];
+    if (level >= 2) {
+      const extraCount = level >= 12 && Math.random() < 0.45 ? 2 : Math.random() < 0.65 ? 1 : 0;
+      for (let i = 0; i < extraCount; i++) {
+        extraMonsters.push(
+          SIDE_SWARM_MONSTERS[Math.floor(Math.random() * SIDE_SWARM_MONSTERS.length)],
+        );
+      }
+    }
+
+    const useAnomaly = !ambushBehindHuman && level >= 2 && Math.random() < Math.min(0.74, 0.38 + level * 0.008);
     const anomaly = useAnomaly
       ? ANOMALIES[Math.floor(Math.random() * ANOMALIES.length)]
       : 'none';
 
     return {
       floor,
+      level,
       isDangerous: true,
       entityKind,
+      extraMonsters,
       ambushBehindHuman,
       decoyHumanKind,
+      breachEvent,
       anomaly,
       corridorTheme: theme,
       description: ambushBehindHuman && decoyHumanKind
         ? `${ENTITY_CATALOG[decoyHumanKind].name} orqasidagi ${ENTITY_CATALOG[entityKind].name}`
         : ENTITY_CATALOG[entityKind].name,
       threatHint: ambushBehindHuman
-        ? 'Odamning orqasidan mahluq kelayotgan edi! Eshikni yopish kerak edi!'
+        ? 'Odam orqasidan mahluq quvib kelayotgan edi! Odam kirgach eshikni tez yoping!'
         : ENTITY_CATALOG[entityKind].hint,
     };
   }

@@ -10,6 +10,7 @@ import { VignetteShader } from 'three/addons/shaders/VignetteShader.js';
 import { HorrorAudioEngine } from './audio';
 import { createHorrorEntity, EntityInstance, isFriendlyHuman } from './entities';
 import { buildHorrorEnvironment, EnvironmentRig, PanelButtonId } from './environment';
+import { createPlayerBody, PlayerBodyRig } from './playerBody';
 import { createPlayerHands, PlayerHandsRig } from './playerHands';
 import { ScenarioDirector } from './scenarioGenerator';
 import {
@@ -26,6 +27,20 @@ import {
 const _vec3A = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+interface SeveredDebrisItem {
+  label: string;
+  mesh: THREE.Object3D;
+  vel: THREE.Vector3;
+  angVel: THREE.Vector3;
+  puddle: THREE.Mesh;
+  stumpMat: THREE.MeshStandardMaterial;
+  puddleMat: THREE.MeshStandardMaterial;
+  ownerDispose?: () => void;
+  grounded: boolean;
+  inHand: boolean;
+  thrown: boolean;
+}
 
 // 8 non-overlapping standing positions inside the 2.5m x 2.5m elevator cab
 // Keeps center aisle & front-right control panel completely clear for the player
@@ -113,9 +128,11 @@ export class HorrorEngine {
   private flashlight: THREE.SpotLight;
   private flashlightTarget: THREE.Object3D;
   private hands: PlayerHandsRig;
+  private playerBody: PlayerBodyRig;
 
   private activeEntity: EntityInstance | null = null;
   private secondaryEntity: EntityInstance | null = null;
+  private extraEntities: EntityInstance[] = [];
   private mirrorGhost: EntityInstance | null = null;
   private ridingPassengers: EntityInstance[] = [];
   private menuSilhouette: EntityInstance | null = null;
@@ -124,8 +141,8 @@ export class HorrorEngine {
   private screen: GameScreen = 'menu';
   private mode: GameMode = 'story';
   private phase: ElevatorPhase = 'riding';
-  private floor = 1;
-  private maxFloors = 50;
+  private floor = 50;
+  private maxFloors = 1;
   private integrity = 2;
   private maxIntegrity = 2;
   private survivedCount = 0;
@@ -144,6 +161,15 @@ export class HorrorEngine {
   private cameraShake = 0;
   private cabDropOffset = 0;
   private jamProgress = 0;
+  private bloodSplatter = 0;
+  private bloodPoints: THREE.Points;
+  private bloodVelocities = new Float32Array(56 * 3);
+  private bloodLife = 0;
+  private severedDebris: SeveredDebrisItem[] = [];
+  private heldDebris: SeveredDebrisItem | null = null;
+  private chainsawBreachActive = false;
+  private chainsawBreachProgress = 0;
+  private chainsawSoundCooldown = 0;
   private jumpscareTimer = 0;
   private activeJumpscare: JumpscareKind | null = null;
   private jumpscareWasLethal = false;
@@ -231,6 +257,9 @@ export class HorrorEngine {
     this.baseFov = w / h > 1.35 ? 72 : 68;
     this.camera = new THREE.PerspectiveCamera(this.baseFov, w / h, 0.08, 60);
     this.camera.position.copy(this.playerPos);
+    this.camera.layers.enable(0);
+    this.camera.layers.enable(3); // Render first-person arms/flashlight
+    this.camera.layers.disable(2); // Hide full-body mirror avatar from first-person eyes
 
     // Player Flashlight
     this.flashlightTarget = new THREE.Object3D();
@@ -247,12 +276,31 @@ export class HorrorEngine {
     this.flashlight.target = this.flashlightTarget;
 
     this.hands = createPlayerHands();
+    this.hands.root.traverse((obj) => obj.layers.set(3));
     this.camera.add(this.hands.root);
     this.scene.add(this.camera);
+
+    this.playerBody = createPlayerBody();
+    this.scene.add(this.playerBody.root);
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.env = buildHorrorEnvironment(this.scene, this.isSoftwareGl, maxAniso);
     this.audio = new HorrorAudioEngine(this.settings);
+
+    // 3D arterial blood burst droplets when monster limb/head is crushed in the door
+    const bloodGeo = new THREE.BufferGeometry();
+    bloodGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(56 * 3), 3));
+    const bloodMat = new THREE.PointsMaterial({
+      color: 0x990606,
+      size: 0.085,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    this.bloodPoints = new THREE.Points(bloodGeo, bloodMat);
+    this.bloodPoints.frustumCulled = false;
+    this.bloodPoints.visible = false;
+    this.scene.add(this.bloodPoints);
 
     // Setup Post-Processing Composer on real GPUs
     if (!this.isSoftwareGl && this.settings.graphicsQuality === 'high') {
@@ -348,17 +396,23 @@ export class HorrorEngine {
     this.audio.unlock();
     if (this.screen !== 'playing') return;
 
-    // If pointer is not locked on desktop, clicking canvas locks pointer or clicks 3D button if aimed
+    // If pointer is not locked on desktop, clicking canvas locks pointer or clicks 3D button / throws held debris
     if (!this.pointerLocked) {
       if (this.hoveredControl) {
         this.pressPanelButton(this.hoveredControl);
+      } else if (this.heldDebris) {
+        this.pickupOrThrowDebris();
       }
       this.requestPointerLock();
       return;
     }
 
-    if (e.button === 0 && this.hoveredControl) {
-      this.pressPanelButton(this.hoveredControl);
+    if (e.button === 0) {
+      if (this.hoveredControl) {
+        this.pressPanelButton(this.hoveredControl);
+      } else if (this.heldDebris) {
+        this.pickupOrThrowDebris();
+      }
     }
   };
 
@@ -378,7 +432,11 @@ export class HorrorEngine {
     if (e.code === 'KeyE') {
       if (this.hoveredControl) {
         this.pressPanelButton(this.hoveredControl);
+      } else if (this.hasFloorDebrisInCab() || this.heldDebris) {
+        this.pickupOrThrowDebris();
       }
+    } else if (e.code === 'KeyG') {
+      this.pickupOrThrowDebris();
     } else if (e.code === 'KeyF') {
       this.toggleFlashlight();
     } else if (e.code === 'KeyQ') {
@@ -439,6 +497,7 @@ export class HorrorEngine {
     this.flashlight.intensity = this.flashlightOn ? 4.6 : 0;
     this.hands.setFlashlightState(this.flashlightOn);
     this.hands.triggerFlashlightClick();
+    this.playerBody.setFlashlightState(this.flashlightOn);
     this.pushHud(true);
   }
 
@@ -446,12 +505,13 @@ export class HorrorEngine {
     if (this.screen !== 'playing' || this.phase === 'jumpscare') return;
     this.audio.unlock();
     this.hands.triggerGesture(gesture);
+    this.playerBody.triggerAction(gesture);
 
     if (gesture === 'beckon') {
-      if (this.secondaryEntity && this.secondaryEntity.aiState === 'decoy_approach') {
+      if (this.secondaryEntity && isFriendlyHuman(this.secondaryEntity.kind) && !this.secondaryEntity.boarded) {
         this.secondaryEntity.emotionState = 'hurried';
         this.secondaryEntity.emotionTimer = 3.2;
-        this.showBanner('Qo‘l silkitdingiz: «Tezroq kel!»', 'neutral', 1.8);
+        this.showBanner('Qo‘l silkitdingiz: «Tezroq kel!» — yo‘lovchi yugurib kelmoqda!', 'neutral', 1.8);
       } else if (this.activeEntity && !this.activeEntity.boarded) {
         if (isFriendlyHuman(this.activeEntity.kind)) {
           this.activeEntity.emotionState = 'hurried';
@@ -479,7 +539,7 @@ export class HorrorEngine {
     // gesture === 'point_monster' ("Orqangga qara / Mahluq!")
     if (
       this.secondaryEntity &&
-      this.secondaryEntity.aiState === 'decoy_approach' &&
+      isFriendlyHuman(this.secondaryEntity.kind) &&
       this.currentScenario?.isDangerous
     ) {
       this.secondaryEntity.emotionState = 'panicked';
@@ -491,7 +551,7 @@ export class HorrorEngine {
           this.activeEntity.root.position,
         );
       }
-      this.showBanner('YO‘LOVCHI ORQASIGA QARADI — ORQASIDA MAHLUQ BOR!', 'danger', 2.6);
+      this.showBanner('YO‘LOVCHI ORQASIGA QARADI — MAHLUQ UNING ORQASIDA!', 'danger', 2.6);
     } else if (this.activeEntity && !this.activeEntity.boarded) {
       if (!this.currentScenario?.isDangerous && isFriendlyHuman(this.activeEntity.kind)) {
         this.activeEntity.emotionState = 'panicked';
@@ -536,6 +596,9 @@ export class HorrorEngine {
     this.activeJumpscare = null;
     this.jumpscareRoll = 0;
     this.jumpscareFovOffset = 0;
+    this.bloodSplatter = 0;
+    this.bloodLife = 0;
+    this.bloodPoints.visible = false;
     if (this.camera.fov !== this.baseFov) {
       this.camera.fov = this.baseFov;
       this.camera.updateProjectionMatrix();
@@ -575,22 +638,25 @@ export class HorrorEngine {
     this.pushHud(true);
   }
 
-  public startNewGame(mode: GameMode, startFloor = 1) {
+  public startNewGame(mode: GameMode, startFloor?: number) {
     this.audio.unlock();
     this.scenarioEpoch += 1;
     this.clearEntities(true);
     this.resetJumpscareEffects();
     if (this.menuSilhouette) this.menuSilhouette.root.visible = false;
     this.mode = mode;
-    this.floor = startFloor;
-    this.maxFloors = mode === 'story' ? 50 : 999;
+    this.floor = startFloor ?? (mode === 'story' ? 50 : -1);
+    this.maxFloors = 1;
     this.integrity = 2;
-    this.survivedCount = Math.max(0, startFloor - 1);
+    this.survivedCount = mode === 'story' ? Math.max(0, 50 - this.floor) : 0;
     this.alarmCooldown = 0;
     this.alarmTimer = 0;
     this.blackoutTimer = 0;
     this.cabFlickerTimer = 0;
     this.jamProgress = 0;
+    this.chainsawBreachActive = false;
+    this.chainsawBreachProgress = 0;
+    this.env.setChainsawBreach(false, 0);
     this.insideCabGraceTimer = 0;
     this.punishmentNextRide = false;
     this.audio.setBlackoutBuzz(false);
@@ -605,16 +671,67 @@ export class HorrorEngine {
     this.pushHud(true);
   }
 
+  private getDifficultyLevel(): number {
+    return this.mode === 'story'
+      ? Math.max(1, 51 - this.floor)
+      : 50 + this.survivedCount;
+  }
+
+  private disposeDebrisItem(d: SeveredDebrisItem) {
+    if (d.inHand) {
+      this.hands.holdAnchor.remove(d.mesh);
+      if (this.heldDebris === d) this.heldDebris = null;
+    } else {
+      this.scene.remove(d.mesh);
+    }
+    this.scene.remove(d.puddle);
+    d.mesh.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        (obj as THREE.Mesh).geometry.dispose();
+      }
+    });
+    d.puddle.geometry.dispose();
+    d.stumpMat.dispose();
+    d.puddleMat.dispose();
+    d.ownerDispose?.();
+  }
+
   private clearEntities(includePassengers = false) {
+    this.chainsawBreachActive = false;
+    this.chainsawBreachProgress = 0;
+    this.env.setChainsawBreach(false, 0);
+
+    if (this.severedDebris.length > 0) {
+      const keep: SeveredDebrisItem[] = [];
+      for (const d of this.severedDebris) {
+        // Keep held item & cab-floor severed trophies across floors unless resetting entire game or already thrown out!
+        if (!includePassengers && (d.inHand || (!d.thrown && d.mesh.position.z > -1.35 && keep.length < 3))) {
+          keep.push(d);
+        } else {
+          this.disposeDebrisItem(d);
+        }
+      }
+      this.severedDebris = keep;
+    }
+
     if (this.activeEntity) {
       this.scene.remove(this.activeEntity.root);
-      this.activeEntity.dispose();
+      if (this.activeEntity.severedPart === 'none') {
+        this.activeEntity.dispose();
+      }
       this.activeEntity = null;
     }
     if (this.secondaryEntity) {
       this.scene.remove(this.secondaryEntity.root);
       this.secondaryEntity.dispose();
       this.secondaryEntity = null;
+    }
+    if (this.extraEntities.length > 0) {
+      for (const ex of this.extraEntities) {
+        this.scene.remove(ex.root);
+        ex.dispose();
+      }
+      this.extraEntities = [];
     }
     if (this.mirrorGhost) {
       this.scene.remove(this.mirrorGhost.root);
@@ -628,6 +745,170 @@ export class HorrorEngine {
       }
       this.ridingPassengers = [];
     }
+  }
+
+  private hasFloorDebrisInCab(): boolean {
+    return this.severedDebris.some((d) => !d.inHand && !d.thrown && d.mesh.position.z > -1.35);
+  }
+
+  public pickupOrThrowDebris() {
+    if (this.screen !== 'playing' || this.phase === 'jumpscare') return;
+    this.audio.unlock();
+
+    if (this.heldDebris) {
+      const d = this.heldDebris;
+      this.scene.attach(d.mesh);
+      d.mesh.traverse((obj) => obj.layers.set(0));
+      d.mesh.scale.setScalar(1.0);
+      _vec3A.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+      d.mesh.position.copy(this.playerPos).addScaledVector(_vec3A, 0.52);
+      d.vel.copy(_vec3A).multiplyScalar(11.5);
+      d.vel.y += 2.1;
+      d.angVel.set(11, 9, -8);
+      d.inHand = false;
+      d.thrown = true;
+      d.grounded = false;
+      this.heldDebris = null;
+      this.hands.triggerThrow();
+      this.playerBody.triggerAction('throw');
+      this.audio.playThrowWhoosh();
+      this.showBanner(`${d.label} otib yuborildi!`, 'neutral', 1.4);
+      this.pushHud(true);
+      return;
+    }
+
+    const floorItem = this.severedDebris.find((d) => !d.inHand && !d.thrown && d.mesh.position.z > -1.35);
+    if (!floorItem) return;
+
+    this.hands.holdAnchor.add(floorItem.mesh);
+    floorItem.mesh.traverse((obj) => obj.layers.set(3));
+    floorItem.mesh.position.set(0, 0, 0);
+    floorItem.mesh.rotation.set(0.2, 0.3, 0);
+    floorItem.mesh.scale.setScalar(0.42);
+    floorItem.inHand = true;
+    floorItem.grounded = true;
+    this.heldDebris = floorItem;
+    this.hands.triggerPickup();
+    this.playerBody.triggerAction('pickup');
+    this.audio.playFleshImpact();
+    this.showBanner(`${floorItem.label} qo‘lga olindi — [G] yoki tugma bilan oting!`, 'safe', 2.2);
+    this.pushHud(true);
+  }
+
+  private triggerBloodSpray(originX: number, originY: number, originZ: number) {
+    const attr = this.bloodPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    for (let i = 0; i < 56; i++) {
+      const i3 = i * 3;
+      arr[i3] = originX + (Math.random() - 0.5) * 0.24;
+      arr[i3 + 1] = originY + (Math.random() - 0.5) * 0.22;
+      arr[i3 + 2] = originZ + (Math.random() - 0.5) * 0.14;
+      this.bloodVelocities[i3] = (Math.random() - 0.5) * 2.6;
+      this.bloodVelocities[i3 + 1] = 0.6 + Math.random() * 2.2;
+      this.bloodVelocities[i3 + 2] = 1.4 + Math.random() * 2.8;
+    }
+    attr.needsUpdate = true;
+    this.bloodLife = 1.55;
+    this.bloodPoints.visible = true;
+    (this.bloodPoints.material as THREE.PointsMaterial).opacity = 0.94;
+  }
+
+  private crushAndSeverJammedPart() {
+    const ent = this.activeEntity;
+    if (!ent) return;
+
+    let part: 'arm' | 'head' = ent.jamPart;
+    if (part === 'arm' && ent.rightArm.children.length === 0 && ent.headPivot.children.length > 0) {
+      part = 'head';
+    }
+
+    const targetObj = part === 'head' ? ent.headPivot : ent.rightArm;
+    if (targetObj.children.length > 0) {
+      this.scene.attach(targetObj);
+
+      const stumpMat = new THREE.MeshStandardMaterial({
+        color: 0x6b0404,
+        roughness: 0.14,
+        metalness: 0.06,
+      });
+
+      const limbStump = new THREE.Mesh(
+        new THREE.SphereGeometry(part === 'head' ? 0.095 : 0.058, 10, 8),
+        stumpMat,
+      );
+      limbStump.scale.set(1, 0.55, 1);
+      targetObj.add(limbStump);
+
+      const torsoStump = new THREE.Mesh(
+        new THREE.CylinderGeometry(part === 'head' ? 0.075 : 0.048, part === 'head' ? 0.09 : 0.056, 0.08, 10),
+        stumpMat,
+      );
+      if (part === 'head') {
+        torsoStump.position.set(0, 0.72, 0);
+      } else {
+        torsoStump.position.set(0.23, 0.56, 0);
+        torsoStump.rotation.z = -Math.PI / 2;
+      }
+      ent.torsoPivot.add(torsoStump);
+
+      const puddleMat = new THREE.MeshStandardMaterial({
+        color: 0x450303,
+        roughness: 0.07,
+        metalness: 0.2,
+        transparent: true,
+        opacity: 0.92,
+      });
+      const puddle = new THREE.Mesh(new THREE.CircleGeometry(0.14, 16), puddleMat);
+      puddle.rotation.x = -Math.PI / 2;
+      puddle.position.set(
+        THREE.MathUtils.clamp(targetObj.position.x, -0.75, 0.75),
+        0.015,
+        THREE.MathUtils.clamp(targetObj.position.z + 0.35, -0.95, 0.6),
+      );
+      puddle.scale.setScalar(0.3);
+      this.scene.add(puddle);
+
+      this.severedDebris.push({
+        label: part === 'head' ? 'Uzilgan Bosh' : 'Uzilgan Qo‘l',
+        mesh: targetObj,
+        vel: new THREE.Vector3((Math.random() - 0.5) * 0.9, 1.1, 1.85 + Math.random() * 0.8),
+        angVel: new THREE.Vector3(
+          (Math.random() - 0.5) * 9,
+          (Math.random() - 0.5) * 8,
+          (Math.random() - 0.5) * 9,
+        ),
+        puddle,
+        stumpMat,
+        puddleMat,
+        ownerDispose: () => ent.dispose(),
+        grounded: false,
+        inHand: false,
+        thrown: false,
+      });
+    }
+
+    ent.severedPart = part;
+    ent.stunTimer = 2.0;
+    ent.aiState = 'stalk';
+    ent.targetZ = -4.5;
+
+    this.chainsawBreachActive = false;
+    this.chainsawBreachProgress = 0;
+    this.env.setChainsawBreach(false, 0);
+
+    this.bloodSplatter = 1.0;
+    this.cameraShake = 0.88;
+    this.cabFlickerTimer = Math.max(this.cabFlickerTimer, 0.95);
+    this.triggerBloodSpray(0, part === 'head' ? 1.42 : 1.18, -1.16);
+    this.env.triggerSparks();
+    this.audio.playSeverCrunchAndSplat();
+    this.showBanner(
+      part === 'head'
+        ? 'MAHLUQNING BOSHI UZILIB LIFTGA TUSHDI! [G] BILAN OLIB OTING!'
+        : 'MAHLUQNING QO‘LI UZILIB LIFTGA TUSHDI! [G] BILAN OLIB OTING!',
+      'danger',
+      2.9,
+    );
   }
 
   private showBanner(text: string, tone: HudState['statusTone'], duration = 3.0) {
@@ -649,23 +930,30 @@ export class HorrorEngine {
     this.blackoutTimer = 0;
     this.cabFlickerTimer = 0;
     this.audio.setBlackoutBuzz(false);
-    this.rideDuration = 2.6 + Math.min(1.6, this.floor * 0.04);
+
+    const level = this.getDifficultyLevel();
+    this.rideDuration = 2.4 + Math.min(1.5, level * 0.035);
     this.audio.setElevatorMotor(true, 1);
 
-    const floorLabel = this.floor < 10 ? `0${this.floor}` : `${this.floor}`;
-    this.env.floorDisplay.update(floorLabel, '#ef4444', 'up');
-    this.showBanner(`${this.floor}-qavatga ko‘tarilmoqda...`, 'neutral', 2.4);
+    const floorLabel =
+      this.floor < 0
+        ? `B${Math.abs(this.floor)}`
+        : this.floor < 10
+          ? `0${this.floor}`
+          : `${this.floor}`;
+    this.env.floorDisplay.update(floorLabel, '#ef4444', 'down');
+    this.showBanner(`${this.floor}-qavatga tushilmoqda...`, 'neutral', 2.4);
 
     // Random elevator drop malfunction or distant scream on ride
-    const malfChance = Math.min(0.6, 0.22 + this.floor * 0.008);
-    if (this.punishmentNextRide || (this.floor >= 3 && Math.random() < malfChance)) {
+    const malfChance = Math.min(0.62, 0.22 + level * 0.008);
+    if (this.punishmentNextRide || (level >= 3 && Math.random() < malfChance)) {
       this.punishmentNextRide = false;
       window.setTimeout(() => {
         if (!this.disposed && epoch === this.scenarioEpoch && this.screen === 'playing' && this.phase === 'riding') {
           this.triggerElevatorDropMalfunction();
         }
       }, 950);
-    } else if (Math.random() < 0.35) {
+    } else if (Math.random() < 0.38) {
       window.setTimeout(() => {
         if (!this.disposed && epoch === this.scenarioEpoch && this.screen === 'playing') {
           this.audio.playDistantScream();
@@ -689,13 +977,19 @@ export class HorrorEngine {
   private beginArrivalAndObserve() {
     this.scenarioEpoch += 1;
     const epoch = this.scenarioEpoch;
+    const level = this.getDifficultyLevel();
     const cabHasRoom = this.ridingPassengers.length < CAB_SLOTS.length;
-    const scenario = this.director.generateFloor(this.floor, cabHasRoom);
+    const scenario = this.director.generateFloor(this.floor, level, cabHasRoom);
     this.currentScenario = scenario;
 
-    const floorLabel = this.floor < 10 ? `0${this.floor}` : `${this.floor}`;
+    const floorLabel =
+      this.floor < 0
+        ? `B${Math.abs(this.floor)}`
+        : this.floor < 10
+          ? `0${this.floor}`
+          : `${this.floor}`;
     this.env.floorDisplay.update(floorLabel, scenario.corridorTheme === 'abyss' ? '#ff2222' : '#f59e0b', 'none');
-    this.env.applyTheme(scenario.corridorTheme, scenario.anomaly, this.floor);
+    this.env.applyTheme(scenario.corridorTheme, scenario.anomaly, level);
 
     this.audio.setElevatorMotor(false);
     this.audio.playArrivalDing();
@@ -705,16 +999,15 @@ export class HorrorEngine {
     this.phaseTimer = 0;
     this.doorTarget = 1;
     this.insideCabGraceTimer = 0;
-    this.observeLimit = Math.max(4.6, 9.6 - this.floor * 0.11);
+    this.observeLimit = Math.max(4.4, 9.6 - level * 0.1);
 
-    // Spawn floor entity & paired ambush/stalker (existing ridingPassengers stay inside until floor 50!)
+    // Spawn floor entity & paired ambush / wall-smash / apartment-door swarm
     if (scenario.entityKind) {
       const ent = createHorrorEntity(scenario.entityKind);
       this.activeEntity = ent;
       this.scene.add(ent.root);
 
       if (!scenario.isDangerous) {
-        // Real human (man, woman, or small child) walks down the corridor and boards the cab!
         const slot = CAB_SLOTS[this.ridingPassengers.length % CAB_SLOTS.length];
         ent.aiState = 'enter_cab';
         ent.root.position.set(0.06, 0, -7.2 - Math.random() * 2.0);
@@ -723,22 +1016,43 @@ export class HorrorEngine {
       } else {
         this.configureDangerousEntity(ent, scenario, epoch);
 
-        // Ambush Behind Human: innocent man/woman/child walks in front while monster lurks right behind them!
+        // Ambush Behind Human: terrified human SPRINTS straight into the elevator cab while monster chases behind!
         if (scenario.ambushBehindHuman && scenario.decoyHumanKind) {
           const decoy = createHorrorEntity(scenario.decoyHumanKind);
-          decoy.aiState = 'decoy_approach';
-          decoy.targetZ = -2.25;
-          decoy.root.position.set(ent.root.position.x >= 0 ? -0.18 : 0.18, 0, -5.8);
+          const slot = CAB_SLOTS[this.ridingPassengers.length % CAB_SLOTS.length];
+          decoy.aiState = 'enter_cab';
+          decoy.emotionState = 'hurried';
+          decoy.emotionTimer = 5.0;
+          decoy.cabSlotX = slot[0];
+          decoy.cabSlotZ = slot[1];
+          decoy.root.position.set(ent.root.position.x >= 0 ? -0.18 : 0.18, 0, -5.2);
           this.scene.add(decoy.root);
           this.secondaryEntity = decoy;
-        } else if (this.floor >= 2 && Math.random() < 0.42) {
-          const sec = createHorrorEntity('soya_odam');
-          sec.aiState = 'stalk';
-          sec.speed = 0.65;
-          sec.targetZ = -4.2;
-          sec.root.position.set(ent.root.position.x > 0 ? -0.45 : 0.45, 0, -16 - Math.random() * 5);
-          this.scene.add(sec.root);
-          this.secondaryEntity = sec;
+        }
+
+        // Extra flanking monsters bursting out of unexpected apartment doors along the corridor!
+        if (scenario.extraMonsters && scenario.extraMonsters.length > 0) {
+          scenario.extraMonsters.forEach((mKind, idx) => {
+            const ex = createHorrorEntity(mKind);
+            ex.speed = Math.min(2.8, 1.05 + level * 0.038);
+            ex.root.position.set(idx % 2 === 0 ? -3.4 : 3.4, 0, -8.5 - idx * 4.5);
+            ex.aiState = 'idle';
+            ex.targetZ = -1.42;
+            this.scene.add(ex.root);
+            this.extraEntities.push(ex);
+
+            const doorIdx = (idx * 3 + Math.floor(Math.random() * 4)) % this.env.ajarDoors.length;
+            window.setTimeout(() => {
+              if (!this.disposed && epoch === this.scenarioEpoch && this.screen === 'playing' && (this.phase === 'observing' || this.phase === 'opening')) {
+                const portal = this.env.burstApartmentDoor(doorIdx);
+                this.audio.playDoorBurst();
+                this.cameraShake = Math.max(this.cameraShake, 0.36);
+                ex.root.position.set(portal.x, 0, portal.z);
+                ex.aiState = 'side_ambush';
+                this.audio.playEntitySpatialSound(ex.soundStyle, ex.root.position);
+              }
+            }, 950 + idx * 750);
+          });
         }
       }
     }
@@ -748,7 +1062,7 @@ export class HorrorEngine {
       const ghost = createHorrorEntity('oyna_arvohi');
       ghost.aiState = 'mirror_only';
       ghost.root.position.set(0.08, 0, 1.02);
-      ghost.root.rotation.y = Math.PI; // Faces mirror (away from front, visible in mirror!)
+      ghost.root.rotation.y = Math.PI;
       this.scene.add(ghost.root);
       this.mirrorGhost = ghost;
     }
@@ -762,11 +1076,10 @@ export class HorrorEngine {
       }, 1450);
     }
 
-    // Keep banner neutral on ambush floors so the player has to spot the monster behind the human!
     this.showBanner(
       scenario.entityKind && (isFriendlyHuman(scenario.entityKind) || scenario.ambushBehindHuman)
         ? `${this.floor}-qavat · Yo‘lovchi kelmoqda, orqasini tekshiring!`
-        : `${this.floor}-qavat · Yo‘lakni diqqat bilan tekshiring!`,
+        : `${this.floor}-qavat · Yo‘lak va yon eshiklarni kuzating!`,
       'neutral',
       2.6,
     );
@@ -774,12 +1087,11 @@ export class HorrorEngine {
 
   private configureDangerousEntity(ent: EntityInstance, scenario: FloorScenario, epoch: number) {
     const jKind = this.director.pickJumpscare();
-    const speedScale = Math.min(3.15, 1.15 + this.floor * 0.042);
+    const speedScale = Math.min(3.15, 1.18 + scenario.level * 0.04);
     ent.speed = speedScale;
 
     if (scenario.ambushBehindHuman) {
-      // Monster deliberately trails BEHIND (or on ceiling above) the decoy human in the dark corridor, then surges!
-      ent.root.position.set(Math.random() < 0.5 ? 0.34 : -0.34, 0, -12.5 - Math.random() * 3.5);
+      ent.root.position.set(Math.random() < 0.5 ? 0.34 : -0.34, 0, -10.8 - Math.random() * 2.5);
       ent.aiState =
         ent.kind === 'emaklovchi'
           ? 'crawl'
@@ -797,7 +1109,47 @@ export class HorrorEngine {
           else ent.speed = speedScale * 2.1;
           this.audio.playEntitySpatialSound(ent.soundStyle, ent.root.position);
         }
-      }, 1850);
+      }, 1650);
+    } else if (scenario.breachEvent === 'wall_smash' || ent.kind === 'devor_yirtqich') {
+      // Monster waits behind corridor concrete wall, then SMASHES straight through the wall!
+      const side: -1 | 1 = Math.random() < 0.5 ? -1 : 1;
+      ent.root.position.set(side * 3.5, 0, side === -1 ? -7.2 : -11.4);
+      ent.aiState = 'idle';
+      ent.targetZ = -1.4;
+      window.setTimeout(() => {
+        if (!this.disposed && epoch === this.scenarioEpoch && this.screen === 'playing' && (this.phase === 'observing' || this.phase === 'opening') && this.activeEntity === ent) {
+          const hole = this.env.triggerWallSmash(side);
+          this.audio.playWallSmash();
+          this.cameraShake = 0.78;
+          this.cabFlickerTimer = Math.max(this.cabFlickerTimer, 1.4);
+          ent.root.position.set(hole.x, 0, hole.z);
+          ent.aiState = 'side_ambush';
+          this.showBanner('DEVOR BUZILDI! MAHLUQ YO‘LAKKA OTILDI!', 'danger', 2.4);
+        }
+      }, 850);
+    } else if (scenario.breachEvent === 'side_doors' || ent.kind === 'uydan_chiquvchi') {
+      // Bursts violently out of a random apartment door!
+      const doorIdx = Math.floor(Math.random() * 6);
+      ent.root.position.set(3.6, 0, -9.5);
+      ent.aiState = 'idle';
+      ent.targetZ = -1.4;
+      window.setTimeout(() => {
+        if (!this.disposed && epoch === this.scenarioEpoch && this.screen === 'playing' && (this.phase === 'observing' || this.phase === 'opening') && this.activeEntity === ent) {
+          const portal = this.env.burstApartmentDoor(doorIdx);
+          this.audio.playDoorBurst();
+          this.cameraShake = 0.45;
+          ent.root.position.set(portal.x, 0, portal.z);
+          ent.aiState = 'side_ambush';
+          this.audio.playEntitySpatialSound(ent.soundStyle, ent.root.position);
+          this.showBanner('XONA ESHIGI BUZILIB MAHLUQ CHIQDI!', 'danger', 2.2);
+        }
+      }, 750);
+    } else if (ent.kind === 'motopila_qotil') {
+      ent.root.position.set(0.12, 0, -11.5);
+      ent.aiState = 'sprint';
+      ent.speed = speedScale * 1.15;
+      ent.targetZ = -1.48;
+      this.audio.playChainsawRoar(1.0);
     } else if (ent.kind === 'suyak_yirtqich') {
       ent.root.position.set(0.15, 0, -14.2);
       ent.aiState = 'blink_lunge';
@@ -812,12 +1164,10 @@ export class HorrorEngine {
       ent.aiState = 'stagger_charge';
       ent.targetZ = -1.38;
     } else if (ent.kind === 'niqobli_egizak') {
-      // Disguised as a normal human walking toward the elevator, with uncanny twitching tells!
-      ent.root.position.set(0.04, 0, -7.2);
+      ent.root.position.set(0.04, 0, -6.5);
       ent.aiState = 'approach_disguised';
       ent.targetZ = -1.15;
     } else if (jKind === 'door_face') {
-      // Standing right in front of the opening doors!
       ent.root.position.set(0, 0, -1.65);
       ent.aiState = 'stalk';
       ent.targetZ = -1.35;
@@ -847,7 +1197,7 @@ export class HorrorEngine {
       ent.targetZ = -1.4;
     }
 
-    if (scenario.floor >= 5) {
+    if (scenario.level >= 5) {
       this.cabFlickerTimer = 2.0;
     }
   }
@@ -887,6 +1237,7 @@ export class HorrorEngine {
       btn.mesh.getWorldPosition(_vec3A);
       this.camera.worldToLocal(_vec3A);
       this.hands.triggerButtonPress(_vec3A);
+      this.playerBody.triggerAction('press');
 
       window.setTimeout(() => {
         if (!this.disposed) btn.mesh.position.z = btn.restX - 0.014;
@@ -896,6 +1247,7 @@ export class HorrorEngine {
       }, 280);
     } else {
       this.hands.triggerButtonPress();
+      this.playerBody.triggerAction('press');
     }
 
     if (id === 'alarm') {
@@ -912,12 +1264,24 @@ export class HorrorEngine {
         this.mirrorGhost.dispose();
         this.mirrorGhost = null;
       }
+      if (this.chainsawBreachActive) {
+        this.chainsawBreachActive = false;
+        this.chainsawBreachProgress = 0;
+        this.env.setChainsawBreach(false, 0);
+        if (this.activeEntity) {
+          this.activeEntity.stunTimer = 2.0;
+          this.activeEntity.aiState = 'stalk';
+        }
+      }
       if (this.activeEntity && this.activeEntity.aiState === 'inside_cab') {
         // Signal blasts the intruder back out into the corridor!
         this.insideCabGraceTimer = 0;
         this.activeEntity.root.position.set(0, 0, -5.5);
         this.activeEntity.aiState = 'stalk';
         this.activeEntity.stunTimer = 1.6;
+      }
+      for (const ex of this.extraEntities) {
+        ex.stunTimer = 1.8;
       }
       if (this.phase === 'jammed') {
         this.jamProgress = Math.max(0, this.jamProgress - 0.5);
@@ -935,6 +1299,9 @@ export class HorrorEngine {
         this.phase = 'observing';
         this.doorTarget = 1;
         this.jamProgress = 0;
+        this.chainsawBreachActive = false;
+        this.chainsawBreachProgress = 0;
+        this.env.setChainsawBreach(false, 0);
         this.audio.playDoorSound(true);
         this.showBanner('Eshiklar qayta ochildi.', 'neutral', 1.5);
       }
@@ -948,36 +1315,68 @@ export class HorrorEngine {
     if (!scenario) return;
 
     if (id === 'close') {
-      // Player slams door to block danger!
-      if (this.phase === 'jammed') {
-        // Mashing close pushes monster back!
-        this.jamProgress += 0.3;
+      // If chainsaw killer is sawing through closed doors, mashing close slams steel onto its arm/head!
+      if (this.chainsawBreachActive && this.activeEntity) {
+        this.jamProgress += 0.36;
         this.audio.playDoorSlam();
-        this.cameraShake = 0.25;
+        this.env.triggerSparks();
+        this.cameraShake = 0.42;
         if (this.jamProgress >= 1) {
           this.jamProgress = 0;
-          this.phase = 'closing';
-          this.doorTarget = 0;
-          this.showBanner('Mahluq siqib chiqarildi!', 'safe', 1.6);
+          this.activeEntity.jamPart = Math.random() < 0.5 ? 'arm' : 'head';
+          this.crushAndSeverJammedPart();
         }
         return;
       }
 
-      // Check for Door-Jam jumpscare (eshik_qoli or floors 4+)
+      // Player slams door to block danger!
+      if (this.phase === 'jammed') {
+        // Mashing close crushes and severs the monster's trapped hand or head!
+        this.jamProgress += 0.34;
+        this.doorTarget = Math.max(0.04, 0.22 - this.jamProgress * 0.17);
+        this.audio.playDoorSlam();
+        this.env.triggerSparks();
+        this.cameraShake = 0.32;
+        if (this.jamProgress >= 1) {
+          this.jamProgress = 0;
+          this.phase = 'closing';
+          this.doorTarget = 0;
+          this.crushAndSeverJammedPart();
+        }
+        return;
+      }
+
+      // Check for Door-Jam (monster shoves hand or head into the closing elevator doors!)
+      const level = this.getDifficultyLevel();
       if (
         scenario.isDangerous &&
         this.activeEntity &&
-        (this.activeEntity.kind === 'eshik_qoli' || (this.floor >= 4 && Math.random() < 0.28)) &&
+        this.activeEntity.kind !== 'motopila_qotil' &&
         this.phase === 'observing' &&
-        this.doorOpenRatio > 0.45
+        this.doorOpenRatio > 0.38 &&
+        (this.activeEntity.kind === 'eshik_qoli' ||
+          this.activeEntity.root.position.z > -5.5 ||
+          (level >= 2 && Math.random() < 0.55))
       ) {
+        const jamPart: 'arm' | 'head' =
+          this.activeEntity.rightArm.children.length === 0 || Math.random() < 0.5
+            ? 'head'
+            : 'arm';
         this.phase = 'jammed';
+        this.phaseTimer = 0;
         this.doorTarget = 0.22;
         this.jamProgress = 0.12;
+        this.activeEntity.jamPart = jamPart;
         this.activeEntity.aiState = 'door_jam';
         this.audio.playJumpscareSting();
         this.cameraShake = 0.48;
-        this.showBanner('ESHIK QISILIB QOLDI! YOPISHNI QAYTA BOSING!', 'danger', 2.8);
+        this.showBanner(
+          jamPart === 'head'
+            ? 'MAHLUQ BOSHINI TIQIB OLDI! QISIB UZISH UCHUN YOPISHNI BOSING!'
+            : 'MAHLUQ QO‘LINI TIQIB OLDI! QISIB UZISH UCHUN YOPISHNI BOSING!',
+          'danger',
+          2.8,
+        );
         return;
       }
 
@@ -989,7 +1388,7 @@ export class HorrorEngine {
         // Harsh false-alarm penalty on harder difficulty
         this.punishmentNextRide = true;
         this.alarmCooldown = Math.max(this.alarmCooldown, 4.5);
-        if (this.floor >= 5) {
+        if (level >= 5) {
           this.cameraShake = 0.45;
           this.env.triggerSparks();
           this.audio.playSparkZap();
@@ -1114,12 +1513,12 @@ export class HorrorEngine {
 
   private completeFloor() {
     this.survivedCount += 1;
-    if (this.mode === 'story' && this.floor >= this.maxFloors) {
+    if (this.mode === 'story' && this.floor <= 1) {
       this.setScreen('victory');
-      this.callbacks.onVictory(this.floor);
+      this.callbacks.onVictory(1);
       return;
     }
-    this.floor += 1;
+    this.floor -= 1;
     this.beginRidePhase();
   }
 
@@ -1193,7 +1592,113 @@ export class HorrorEngine {
     if (this.blackoutTimer > 0) this.blackoutTimer = Math.max(0, this.blackoutTimer - dt);
     if (this.cabFlickerTimer > 0) this.cabFlickerTimer = Math.max(0, this.cabFlickerTimer - dt);
     if (this.cameraShake > 0) this.cameraShake = Math.max(0, this.cameraShake - dt * 1.4);
+    if (this.bloodSplatter > 0) this.bloodSplatter = Math.max(0, this.bloodSplatter - dt * 0.13);
     this.cabDropOffset = THREE.MathUtils.damp(this.cabDropOffset, 0, 8, dt);
+
+    // Update 3D blood droplet burst particles
+    if (this.bloodLife > 0) {
+      this.bloodLife = Math.max(0, this.bloodLife - dt);
+      const attr = this.bloodPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const arr = attr.array as Float32Array;
+      for (let i = 0; i < 56; i++) {
+        const i3 = i * 3;
+        this.bloodVelocities[i3 + 1] -= 9.8 * dt;
+        arr[i3] += this.bloodVelocities[i3] * dt;
+        arr[i3 + 1] = Math.max(0.02, arr[i3 + 1] + this.bloodVelocities[i3 + 1] * dt);
+        arr[i3 + 2] = THREE.MathUtils.clamp(arr[i3 + 2] + this.bloodVelocities[i3 + 2] * dt, -1.35, 1.1);
+      }
+      attr.needsUpdate = true;
+      (this.bloodPoints.material as THREE.PointsMaterial).opacity = Math.min(0.92, this.bloodLife * 0.85);
+      if (this.bloodLife <= 0) {
+        this.bloodPoints.visible = false;
+      }
+    }
+
+    // Update severed monster limbs/heads tumbling inside cab OR hurled as projectiles down corridor!
+    for (const d of this.severedDebris) {
+      if (d.inHand) continue;
+      if (!d.grounded) {
+        d.vel.y -= 9.8 * dt;
+        const maxZ = d.thrown && this.doorOpenRatio >= 0.35 ? -26.0 : -1.04;
+        const nextX = d.mesh.position.x + d.vel.x * dt;
+        const nextZ = d.mesh.position.z + d.vel.z * dt;
+        d.mesh.position.x = THREE.MathUtils.clamp(
+          nextX,
+          d.mesh.position.z < -1.25 ? -1.6 : -0.92,
+          d.mesh.position.z < -1.25 ? 1.6 : 0.92,
+        );
+        d.mesh.position.y += d.vel.y * dt;
+        d.mesh.position.z = THREE.MathUtils.clamp(nextZ, maxZ, 0.85);
+        d.mesh.rotation.x += d.angVel.x * dt;
+        d.mesh.rotation.y += d.angVel.y * dt;
+        d.mesh.rotation.z += d.angVel.z * dt;
+
+        // Check bounce against closed elevator door!
+        if (d.thrown && this.doorOpenRatio < 0.35 && nextZ <= -1.04) {
+          if (this.chainsawBreachActive && this.activeEntity) {
+            this.chainsawBreachActive = false;
+            this.chainsawBreachProgress = 0;
+            this.env.setChainsawBreach(false, 0);
+            this.activeEntity.stunTimer = 2.2;
+            this.activeEntity.aiState = 'stalk';
+            this.audio.playFleshImpact();
+            this.showBanner(`${d.label} matopila hujumini to‘xtatdi!`, 'safe', 2.0);
+          } else {
+            this.audio.playDoorSlam();
+          }
+          d.vel.z = Math.abs(d.vel.z) * 0.38;
+        }
+
+        // Check thrown projectile collision against dangerous monsters!
+        if (d.thrown) {
+          const targets = [this.activeEntity, this.secondaryEntity, ...this.extraEntities];
+          for (const target of targets) {
+            if (!target || !target.isDangerous) continue;
+            const dx = d.mesh.position.x - target.root.position.x;
+            const dz = d.mesh.position.z - target.root.position.z;
+            if (dx * dx + dz * dz < 0.85 && d.mesh.position.y < 2.3) {
+              target.stunTimer = 2.4;
+              target.root.position.z = Math.max(target.root.position.z - 1.4, -24);
+              this.audio.playFleshImpact();
+              this.triggerBloodSpray(target.root.position.x, 1.3, target.root.position.z);
+              if (this.chainsawBreachActive && target.kind === 'motopila_qotil') {
+                this.chainsawBreachActive = false;
+                this.chainsawBreachProgress = 0;
+                this.env.setChainsawBreach(false, 0);
+              }
+              d.vel.set((Math.random() - 0.5) * 1.4, 1.2, 0.8);
+              this.showBanner(`${d.label} ${target.label}ga tegdi — mahluq to‘xtatildi!`, 'safe', 2.2);
+              break;
+            }
+          }
+        }
+
+        if (d.mesh.position.y <= 0.11) {
+          d.mesh.position.y = 0.11;
+          d.vel.y = -d.vel.y * 0.32;
+          d.vel.x *= 0.6;
+          d.vel.z *= 0.6;
+          d.angVel.multiplyScalar(0.5);
+          if (Math.abs(d.vel.y) < 0.35) {
+            d.grounded = true;
+          }
+        }
+      }
+      if (!d.thrown) {
+        const nextScale = THREE.MathUtils.lerp(d.puddle.scale.x, 3.1, Math.min(1, dt * 1.4));
+        d.puddle.scale.setScalar(nextScale);
+        d.puddle.position.x = THREE.MathUtils.lerp(
+          d.puddle.position.x,
+          THREE.MathUtils.clamp(d.mesh.position.x, -0.78, 0.78),
+          Math.min(1, dt * 2.5),
+        );
+        d.puddle.position.z = THREE.MathUtils.lerp(
+          d.puddle.position.z,
+          THREE.MathUtils.clamp(d.mesh.position.z, -0.95, 0.75),
+          Math.min(1, dt * 2.5),
+        );
+      }
+    }
 
     // Menu live background showcase (matching the gritty elevator + right panel + corridor silhouette)
     if (this.screen === 'menu') {
@@ -1216,7 +1721,7 @@ export class HorrorEngine {
 
     this.updatePlayerMovement(dt);
 
-    // Update all passengers riding inside the elevator cab (they stay with player to floor 50!)
+    // Update all passengers riding inside the elevator cab (they stay with player down to floor 1!)
     for (const p of this.ridingPassengers) {
       p.update(dt, this.elapsed, false, this.alarmTimer > 0);
     }
@@ -1229,7 +1734,25 @@ export class HorrorEngine {
       doorSpeed * 3.2,
       dt,
     );
-    this.env.updateDoors(this.doorOpenRatio, this.phase === 'jammed' ? 1 : 0);
+    this.env.updateDoors(this.doorOpenRatio, this.phase === 'jammed' || this.chainsawBreachActive ? 1 : 0);
+
+    // Chainsaw piercing through closed elevator doors!
+    if (this.chainsawBreachActive) {
+      this.chainsawBreachProgress += dt * 0.24;
+      this.chainsawSoundCooldown -= dt;
+      if (this.chainsawSoundCooldown <= 0) {
+        this.audio.playChainsawRoar(0.85);
+        this.chainsawSoundCooldown = 0.78;
+      }
+      this.env.setChainsawBreach(true, this.chainsawBreachProgress);
+      this.cameraShake = Math.max(this.cameraShake, 0.24);
+      if (this.chainsawBreachProgress >= 1) {
+        this.chainsawBreachActive = false;
+        this.chainsawBreachProgress = 0;
+        this.env.setChainsawBreach(false, 0);
+        this.triggerMonsterCatch('Matopilali Qotil lift eshigini teshib ichkariga bostirib kirdi!');
+      }
+    }
 
     // Elevator riding vibration & phase transitions
     let rideShake = 0;
@@ -1258,10 +1781,9 @@ export class HorrorEngine {
         const wasBoarded = ent.boarded;
         ent.update(dt, this.elapsed, lookingAtEntity, this.alarmTimer > 0);
         if (!wasBoarded && ent.boarded && isFriendlyHuman(ent.kind)) {
-          this.showBanner(`${ent.label} liftga kirdi · KEYINGI ▲ tugmasini bosing`, 'safe', 2.4);
+          this.showBanner(`${ent.label} liftga kirdi · PASTGA ▼ tugmasini bosing`, 'safe', 2.4);
         }
 
-        // Extinguish corridor lights behind qora_soya_tuman
         if (ent.kind === 'qora_soya_tuman') {
           for (const node of this.env.corridorLights) {
             if (node.fixtureGroup.position.z < ent.root.position.z + 1.5) {
@@ -1270,33 +1792,68 @@ export class HorrorEngine {
           }
         }
 
-        // Periodic 3D spatial sound from entity position
         if (ent.soundCooldown <= 0) {
           this.audio.playEntitySpatialSound(ent.soundStyle, ent.root.position);
-          ent.soundCooldown = ent.aiState === 'sprint' ? 0.55 : 1.7 + Math.random() * 1.4;
+          ent.soundCooldown = ent.aiState === 'sprint' || ent.aiState === 'side_ambush' ? 0.55 : 1.6 + Math.random() * 1.2;
         }
 
-        // Check if disguised mimic reached threshold, blackout intruder timer expired, or monster entered doorway
         if (ent.isDangerous && this.doorOpenRatio > 0.35 && ent.stunTimer <= 0) {
           if (ent.aiState === 'inside_cab') {
             this.insideCabGraceTimer -= dt;
             if (this.insideCabGraceTimer <= 0) {
               this.triggerMonsterCatch(`${ent.label} chiroq o‘chganda lift ichida hujum qildi!`);
             }
+          } else if (ent.kind === 'motopila_qotil' && ent.root.position.z >= -1.55) {
+            // Slams doors & starts piercing through steel!
+            this.phase = 'closing';
+            this.doorTarget = 0;
+            this.chainsawBreachActive = true;
+            this.chainsawBreachProgress = 0.08;
+            this.chainsawSoundCooldown = 0;
+            ent.aiState = 'chainsaw_saw';
+            this.showBanner('MATOPILALI QOTIL ESHIKNI TESHMOQDA! SIGNAL YOKI YOPISHNI BOSING!', 'danger', 3.0);
           } else if (ent.aiState === 'approach_disguised' && ent.root.position.z >= -1.25) {
             ent.aiState = 'morph_reveal';
-            this.triggerMonsterCatch(`${ent.label} odam qiyofasida liftga kirib hujum qildi!`);
+            this.triggerMonsterCatch(`${ent.label} yuzi yorilib ochilib hujum qildi!`);
           } else if (ent.aiState !== 'approach_disguised' && ent.root.position.z >= -1.42) {
             this.triggerMonsterCatch(`${ent.label} lift ichiga bostirib kirdi!`);
           }
         }
       }
 
+      // Update chased human passenger trying to escape inside the cab!
       if (this.secondaryEntity) {
-        this.secondaryEntity.update(dt, this.elapsed, true, this.alarmTimer > 0);
+        const sec = this.secondaryEntity;
+        sec.update(dt, this.elapsed, true, this.alarmTimer > 0);
+        if (isFriendlyHuman(sec.kind) && sec.boarded) {
+          this.secondaryEntity = null;
+          sec.aiState = 'ride_cab';
+          this.ridingPassengers.push(sec);
+          this.showBanner(`${sec.label} liftga kirdi! Orqasidagi mahluqqa qarshi ESHIKNI YOPING!`, 'warning', 2.4);
+        }
       }
 
-      // Timeout if player ignores dangerous floor
+      // Update extra flanking monsters bursting from apartment doors
+      for (const ex of this.extraEntities) {
+        if (ex.aiState === 'idle') continue;
+        ex.update(dt, this.elapsed, false, this.alarmTimer > 0);
+        if (ex.soundCooldown <= 0) {
+          this.audio.playEntitySpatialSound(ex.soundStyle, ex.root.position);
+          ex.soundCooldown = 1.1;
+        }
+        if (ex.isDangerous && this.doorOpenRatio > 0.35 && ex.stunTimer <= 0 && ex.root.position.z >= -1.42) {
+          const idx = this.extraEntities.indexOf(ex);
+          if (idx >= 0) this.extraEntities.splice(idx, 1);
+          if (this.activeEntity) {
+            this.scene.remove(this.activeEntity.root);
+            if (this.activeEntity.severedPart === 'none') this.activeEntity.dispose();
+          }
+          this.activeEntity = ex;
+          this.triggerMonsterCatch(`${ex.label} yon eshikdan chiqib liftga bostirib kirdi!`);
+          break;
+        }
+      }
+
       if (this.currentScenario?.isDangerous && this.phaseTimer > this.observeLimit) {
         this.triggerMonsterCatch(
           `${this.currentScenario.description} juda uzoq kutganingizdan foydalanib hujum qildi!`,
@@ -1304,23 +1861,40 @@ export class HorrorEngine {
       }
     } else if (this.phase === 'closing') {
       this.phaseTimer += dt;
-      // Let monster slam/peek right against the closing glass window!
+      // If a chased human is right at the doorway threshold as door closes, pull them safely into cab!
+      if (this.secondaryEntity && isFriendlyHuman(this.secondaryEntity.kind) && this.secondaryEntity.root.position.z >= -2.1) {
+        const savedHuman = this.secondaryEntity;
+        this.secondaryEntity = null;
+        savedHuman.aiState = 'ride_cab';
+        savedHuman.boarded = true;
+        savedHuman.root.position.set(savedHuman.cabSlotX, 0, savedHuman.cabSlotZ);
+        this.ridingPassengers.push(savedHuman);
+        this.showBanner(`${savedHuman.label} so‘nggi lahzada liftga kirib oldi!`, 'safe', 2.2);
+      }
+
       if (this.activeEntity && this.currentScenario?.isDangerous) {
         this.activeEntity.update(dt, this.elapsed, true, this.alarmTimer > 0);
-        if (this.activeEntity.root.position.z > -1.46) {
-          this.activeEntity.root.position.z = -1.46;
-        }
-        // Align face near door glass window slit (x ~ -0.22 or +0.22)
-        this.activeEntity.root.position.x = THREE.MathUtils.lerp(
-          this.activeEntity.root.position.x,
-          this.floor % 2 === 0 ? -0.2 : 0.2,
-          Math.min(1, dt * 6),
-        );
-        if (this.activeEntity.kind === 'shift_parazit') {
-          this.activeEntity.torsoPivot.position.y = 1.92;
+        if (this.activeEntity.kind === 'motopila_qotil' && this.activeEntity.severedPart === 'none' && this.activeEntity.stunTimer <= 0 && !this.chainsawBreachActive && this.doorOpenRatio < 0.28) {
+          this.chainsawBreachActive = true;
+          this.chainsawBreachProgress = 0.08;
+          this.chainsawSoundCooldown = 0;
+          this.activeEntity.aiState = 'chainsaw_saw';
+          this.showBanner('MATOPILALI QOTIL YOPIQ ESHIKNI TESHMOQDA! SIGNAL YOKI YOPISH!', 'danger', 3.0);
+        } else if (this.activeEntity.severedPart === 'none' && !this.chainsawBreachActive) {
+          if (this.activeEntity.root.position.z > -1.46) {
+            this.activeEntity.root.position.z = -1.46;
+          }
+          this.activeEntity.root.position.x = THREE.MathUtils.lerp(
+            this.activeEntity.root.position.x,
+            this.floor % 2 === 0 ? -0.2 : 0.2,
+            Math.min(1, dt * 6),
+          );
+          if (this.activeEntity.kind === 'shift_parazit') {
+            this.activeEntity.torsoPivot.position.y = 1.92;
+          }
         }
       }
-      if (this.doorOpenRatio < 0.035) {
+      if (!this.chainsawBreachActive && this.doorOpenRatio < 0.035) {
         this.doorOpenRatio = 0;
         this.audio.playDoorSlam();
         this.completeFloor();
@@ -1461,6 +2035,16 @@ export class HorrorEngine {
       this.playerWalkFactor,
       this.screen === 'playing' && this.phase !== 'jumpscare',
     );
+    this.playerBody.update(
+      dt,
+      this.elapsed,
+      this.playerPos.x,
+      this.playerPos.z,
+      this.yaw,
+      this.pitch,
+      this.playerWalkFactor,
+      this.screen === 'playing' && this.phase !== 'jumpscare',
+    );
 
     this.audio.updateListener(this.camera);
     this.env.updateCeilingLights(
@@ -1510,6 +2094,12 @@ export class HorrorEngine {
       survivedCount: this.survivedCount,
       passengerCount: this.ridingPassengers.length,
       jamProgress: this.jamProgress,
+      jamPart: this.activeEntity?.jamPart,
+      bloodSplatter: this.bloodSplatter,
+      canPickupDebris: !this.heldDebris && this.hasFloorDebrisInCab(),
+      holdingDebrisLabel: this.heldDebris?.label ?? null,
+      chainsawBreach: this.chainsawBreachActive,
+      chainsawProgress: this.chainsawBreachProgress,
     });
   }
 
@@ -1575,12 +2165,16 @@ export class HorrorEngine {
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
 
     this.clearEntities(true);
+    this.scene.remove(this.bloodPoints);
+    this.bloodPoints.geometry.dispose();
+    (this.bloodPoints.material as THREE.Material).dispose();
     if (this.menuSilhouette) {
       this.scene.remove(this.menuSilhouette.root);
       this.menuSilhouette.dispose();
     }
     this.composer?.dispose();
     this.hands.dispose();
+    this.playerBody.dispose();
     this.env.dispose();
     this.audio.dispose();
     this.renderer.dispose();

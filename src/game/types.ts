@@ -14,6 +14,7 @@ export type EntityKind =
   | 'oddiy_yolovchi'
   | 'ayol_yolovchi'
   | 'bola_yolovchi'
+  | 'keksa_yolovchi'
   | 'soya_odam'
   | 'qiyshiq_bosh'
   | 'yuzsiz_kuzatuvchi'
@@ -29,7 +30,10 @@ export type EntityKind =
   | 'qora_soya_tuman'
   | 'suyak_yirtqich'
   | 'shift_parazit'
-  | 'qonli_qoshtirnoq';
+  | 'qonli_qoshtirnoq'
+  | 'motopila_qotil'
+  | 'devor_yirtqich'
+  | 'uydan_chiquvchi';
 
 export type AnomalyKind =
   | 'none'
@@ -50,14 +54,20 @@ export type JumpscareKind =
   | 'elevator_drop'
   | 'skull_lunge'
   | 'ceiling_drop'
-  | 'cleaver_ambush';
+  | 'cleaver_ambush'
+  | 'chainsaw_breach'
+  | 'wall_smash'
+  | 'side_door_ambush';
 
 export interface FloorScenario {
   floor: number;
+  level: number;
   isDangerous: boolean;
   entityKind: EntityKind | null;
+  extraMonsters?: EntityKind[];
   ambushBehindHuman?: boolean;
   decoyHumanKind?: EntityKind;
+  breachEvent?: 'none' | 'wall_smash' | 'side_doors' | 'chainsaw_door';
   anomaly: AnomalyKind;
   corridorTheme: 'rust' | 'morgue' | 'asylum' | 'abyss';
   description: string;
@@ -102,6 +112,12 @@ export interface HudState {
   survivedCount: number;
   passengerCount: number;
   jamProgress: number; // > 0 when monster holds door open
+  jamPart?: 'arm' | 'head';
+  bloodSplatter: number; // 0..1 blood splatter intensity on camera lens
+  canPickupDebris: boolean;
+  holdingDebrisLabel: string | null;
+  chainsawBreach: boolean;
+  chainsawProgress: number; // 0..1 saw progress cutting through elevator door
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
